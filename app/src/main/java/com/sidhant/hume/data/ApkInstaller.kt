@@ -1,0 +1,547 @@
+package com.sidhant.hume.data
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+sealed interface PackageTask {
+    data object Queued : PackageTask
+    data class Downloading(val progress: Float?) : PackageTask
+    data class Downloaded(val file: File) : PackageTask
+    data object Installing : PackageTask
+    data class Failed(val message: String, val isConflict: Boolean = false) : PackageTask
+}
+
+object ApkInstaller {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jobs = ConcurrentHashMap<String, Job>()
+    private val partFiles = ConcurrentHashMap<String, File>()
+    private val sessions = ConcurrentHashMap<Int, CompletableDeferred<Pair<Int, String?>>>()
+    private val confirm = ConcurrentHashMap.newKeySet<Int>()
+    private val pendingUserAction = ConcurrentHashMap.newKeySet<Int>()
+
+    private val _tasks = MutableStateFlow<Map<String, PackageTask>>(emptyMap())
+    val tasks: StateFlow<Map<String, PackageTask>> = _tasks.asStateFlow()
+
+    private val _resolvedPackages = MutableStateFlow<Map<String, String>>(emptyMap())
+    val resolvedPackages: StateFlow<Map<String, String>> = _resolvedPackages.asStateFlow()
+
+    @Volatile
+    var autoDeleteAfterInstall: Boolean = true
+
+    fun apkFile(cacheDir: File, packageName: String, versionCode: Int, versionName: String = ""): File {
+        val tag = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(32)
+        val suffix = if (versionCode > 0) "$versionCode" else tag.ifEmpty { "latest" }
+        return File(cacheDir, "apks/$packageName-$suffix.apk")
+    }
+
+    fun cachedApk(cacheDir: File, packageName: String, versionCode: Int, expectedSize: Long, versionName: String = "", exactSize: Boolean = false): File? =
+        apkFile(cacheDir, packageName, versionCode, versionName).takeIf {
+            it.exists() && it.length() > 0 && (!exactSize || expectedSize <= 0 || it.length() == expectedSize)
+        }
+
+    fun deleteCached(cacheDir: File, packageName: String, versionCode: Int, versionName: String = "") {
+        val file = apkFile(cacheDir, packageName, versionCode, versionName)
+        file.delete()
+        File(file.path + ".part").delete()
+        _tasks.update { current ->
+            val task = current[packageName]
+            if (task is PackageTask.Downloaded || task is PackageTask.Failed) current - packageName else current
+        }
+    }
+
+    fun cacheSize(cacheDir: File): Long =
+        File(cacheDir, "apks").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun clearCache(cacheDir: File) {
+        File(cacheDir, "apks").listFiles()?.forEach { it.delete() }
+        _tasks.update { current ->
+            current.filterValues { it is PackageTask.Downloading || it is PackageTask.Installing || it is PackageTask.Queued }
+        }
+    }
+
+    fun canInstall(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+
+    fun openInstallSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+
+    fun uninstall(context: Context, packageName: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
+            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    fun installedVersionCode(context: Context, packageName: String): Int? = runCatching {
+        val info = context.packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt()
+        else @Suppress("DEPRECATION") info.versionCode
+    }.getOrNull()
+
+    fun installedVersionNames(context: Context): Map<String, String> = runCatching {
+        context.packageManager.getInstalledPackages(0).associate { info ->
+            info.packageName to (info.versionName ?: "")
+        }
+    }.getOrDefault(emptyMap())
+
+    fun installedPackages(context: Context): Map<String, Int> = runCatching {
+        context.packageManager.getInstalledPackages(0).associate { info ->
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION") info.versionCode
+            }
+            info.packageName to code
+        }
+    }.getOrDefault(emptyMap())
+
+    fun observeInstalledPackages(context: Context): Flow<Map<String, Int>> = callbackFlow {
+        val appContext = context.applicationContext
+        trySend(installedPackages(appContext))
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                trySend(installedPackages(appContext))
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        awaitClose {
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+    }
+
+    fun startDownloadAndInstall(
+        context: Context,
+        packageName: String,
+        version: AppVersion,
+        ask: Boolean = true,
+    ) {
+        val appContext = context.applicationContext
+        if (jobs[packageName]?.isActive == true) return
+        val job = scope.launch {
+            runDownloadAndInstall(appContext, packageName, version, ask)
+        }
+        jobs[packageName] = job
+        job.invokeOnCompletion { jobs.remove(packageName, job) }
+    }
+
+    fun startInstallCached(
+        context: Context,
+        packageName: String,
+        file: File,
+        ask: Boolean = true,
+    ) {
+        val appContext = context.applicationContext
+        if (jobs[packageName]?.isActive == true) return
+        val job = scope.launch {
+            runInstallOnly(appContext, packageName, file, ask)
+        }
+        jobs[packageName] = job
+        job.invokeOnCompletion { jobs.remove(packageName, job) }
+    }
+
+    fun updateAll(context: Context, items: List<Pair<String, AppVersion>>) {
+        val appContext = context.applicationContext
+        val pending = items.filter { (pkg, _) -> jobs[pkg]?.isActive != true }
+        if (pending.isEmpty()) return
+        _tasks.update { current ->
+            val next = current.toMutableMap()
+            pending.forEach { (pkg, _) -> next[pkg] = PackageTask.Queued }
+            next
+        }
+        scope.launch {
+            for ((pkg, version) in pending) {
+                if (_tasks.value[pkg] !is PackageTask.Queued) continue
+                val job = scope.launch {
+                    runDownloadAndInstall(appContext, pkg, version, ask = true)
+                }
+                jobs[pkg] = job
+                job.invokeOnCompletion { jobs.remove(pkg, job) }
+                job.join()
+            }
+        }
+    }
+
+    fun cancel(packageName: String) {
+        jobs.remove(packageName)?.cancel()
+        partFiles.remove(packageName)?.delete()
+        _tasks.update { it - packageName }
+    }
+
+    fun clearError(packageName: String) {
+        _tasks.update { current ->
+            if (current[packageName] is PackageTask.Failed) current - packageName else current
+        }
+    }
+
+    private suspend fun runDownloadAndInstall(
+        context: Context,
+        packageName: String,
+        version: AppVersion,
+        ask: Boolean,
+    ) {
+        val target = apkFile(context.cacheDir, packageName, version.versionCode, version.versionName)
+        val part = File(target.path + ".part")
+        partFiles[packageName] = part
+        try {
+            val file = cachedApk(context.cacheDir, packageName, version.versionCode, version.size, version.versionName, exactSize = version.sha256.isNotEmpty())
+                ?: run {
+                    _tasks.update { it + (packageName to PackageTask.Downloading(null)) }
+                    download(
+                        url = version.apkUrl,
+                        file = target,
+                        expectedSize = version.size,
+                        sha256 = version.sha256,
+                    ) { progress ->
+                        _tasks.update { it + (packageName to PackageTask.Downloading(progress)) }
+                    }
+                }
+            partFiles.remove(packageName)
+            if (!canInstall(context)) {
+                _tasks.update { it + (packageName to PackageTask.Downloaded(file)) }
+                openInstallSettings(context)
+                return
+            }
+            runInstallOnly(context, packageName, file, ask)
+        } catch (t: Throwable) {
+            if (t is CancellationException) {
+                part.delete()
+                _tasks.update { it - packageName }
+                throw t
+            }
+            _tasks.update {
+                it + (packageName to PackageTask.Failed(t.message ?: "Download failed"))
+            }
+        } finally {
+            partFiles.remove(packageName)
+        }
+    }
+
+    private suspend fun runInstallOnly(
+        context: Context,
+        packageName: String,
+        file: File,
+        ask: Boolean,
+    ) {
+        if (!canInstall(context)) {
+            _tasks.update { it + (packageName to PackageTask.Downloaded(file)) }
+            openInstallSettings(context)
+            return
+        }
+        val archivePkg = runCatching {
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        val installPkg = archivePkg ?: packageName
+        _tasks.update { (it - packageName) + (installPkg to PackageTask.Installing) }
+        if (archivePkg != null && archivePkg != packageName) {
+            _resolvedPackages.update { it + (packageName to archivePkg) }
+        }
+        try {
+            val (status, msg) = install(context, file, installPkg, ask)
+            when (status) {
+                PackageInstaller.STATUS_SUCCESS -> {
+                    if (autoDeleteAfterInstall) file.delete()
+                    _tasks.update { it - installPkg }
+                }
+                PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                    _tasks.update {
+                        if (file.exists()) it + (installPkg to PackageTask.Downloaded(file))
+                        else it - installPkg
+                    }
+                }
+                else -> {
+                    val (text, isConflict) = mapInstallFailure(status, msg)
+                    _tasks.update { it + (installPkg to PackageTask.Failed(text, isConflict)) }
+                }
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) {
+                _tasks.update { it - installPkg }
+                throw t
+            }
+            _tasks.update {
+                it + (installPkg to PackageTask.Failed(t.message ?: "Could not start installer"))
+            }
+        }
+    }
+
+    suspend fun install(
+        context: Context,
+        file: File,
+        packageName: String? = null,
+        ask: Boolean = true,
+    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            if (!packageName.isNullOrBlank()) setAppPackageName(packageName)
+            setSize(file.length())
+            setInstallReason(PackageManager.INSTALL_REASON_USER)
+            if (!ask && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val id = installer.createSession(params)
+        val done = CompletableDeferred<Pair<Int, String?>>()
+        sessions[id] = done
+        if (ask) confirm += id
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("base.apk", 0, file.length()).use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                val intent = Intent(context, InstallResultReceiver::class.java)
+                    .setAction("com.sidhant.hume.INSTALL_CALLBACK")
+                    .setPackage(context.packageName)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val sender = PendingIntent.getBroadcast(context, id, intent, flags)
+                session.commit(sender.intentSender)
+            }
+            withTimeoutOrNull(if (ask) 5 * 60_000L else 3 * 60_000L) { done.await() }
+                ?: (PackageInstaller.STATUS_FAILURE to "Installer timed out")
+        } catch (t: Throwable) {
+            runCatching { installer.abandonSession(id) }
+            if (t is CancellationException) throw t
+            PackageInstaller.STATUS_FAILURE to t.message
+        } finally {
+            sessions -= id
+            confirm -= id
+            pendingUserAction -= id
+        }
+    }
+
+    fun onHostResume(context: Context) {
+        if (pendingUserAction.isEmpty()) return
+        val appContext = context.applicationContext
+        scope.launch {
+            delay(800)
+            val pi = appContext.packageManager.packageInstaller
+            pendingUserAction.toList().forEach { id ->
+                if (runCatching { pi.getSessionInfo(id) }.getOrNull() == null) {
+                    pendingUserAction -= id
+                    confirm -= id
+                    sessions[id]?.complete(PackageInstaller.STATUS_FAILURE_ABORTED to null)
+                }
+            }
+        }
+    }
+
+    internal fun onInstallResult(context: Context, intent: Intent) {
+        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        val status = intent.getIntExtra(
+            PackageInstaller.EXTRA_STATUS,
+            PackageInstaller.STATUS_FAILURE,
+        )
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            if (id in confirm) {
+                val next = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+                if (next != null) {
+                    pendingUserAction += id
+                    runCatching {
+                        context.startActivity(next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure {
+                        pendingUserAction -= id
+                        sessions[id]?.complete(PackageInstaller.STATUS_FAILURE to "Could not open system installer")
+                    }
+                    return
+                }
+            }
+            runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+        }
+        pendingUserAction -= id
+        confirm -= id
+        sessions[id]?.complete(status to intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+    }
+
+    internal fun mapInstallFailure(status: Int, message: String?): Pair<String, Boolean> = when (status) {
+        PackageInstaller.STATUS_FAILURE_CONFLICT ->
+            "Conflicts with an existing app (different signature). Uninstall the existing app first." to true
+        PackageInstaller.STATUS_FAILURE_STORAGE ->
+            "Not enough storage space to install." to false
+        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+            "This APK is not compatible with your device." to false
+        PackageInstaller.STATUS_FAILURE_INVALID ->
+            "The downloaded APK is invalid or corrupted." to false
+        PackageInstaller.STATUS_FAILURE_BLOCKED ->
+            "Installation was blocked by the system." to false
+        PackageInstaller.STATUS_FAILURE_ABORTED ->
+            "Installation was cancelled." to false
+        else ->
+            (message?.takeIf { it.isNotBlank() } ?: "Installation failed (code $status)") to false
+    }
+
+    suspend fun download(
+        url: String,
+        file: File,
+        expectedSize: Long,
+        sha256: String,
+        onProgress: (Float?) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        val exactSize = sha256.isNotEmpty()
+        if (file.exists() && file.length() > 0 &&
+            (!exactSize || expectedSize <= 0 || file.length() == expectedSize) &&
+            (sha256.isEmpty() || sha256Of(file).equals(sha256, true))
+        ) {
+            return@withContext file
+        }
+        file.parentFile?.mkdirs()
+        val part = File(file.path + ".part")
+        var lastError: Throwable? = null
+        for (attempt in 0 until 3) {
+            if (attempt > 0) delay(attempt * 1500L)
+            try {
+                if (exactSize && expectedSize > 0 && part.exists() && part.length() > expectedSize) part.delete()
+                val start = if (part.exists() && part.length() > 0) part.length() else 0L
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Hume/1.0")
+                    if (start > 0) setRequestProperty("Range", "bytes=$start-")
+                }
+                var serverTotal = -1L
+                try {
+                    val code = conn.responseCode
+                    if (start > 0 && code == 416) {
+                        part.delete()
+                        throw RetryableDownloadException("Range mismatch")
+                    }
+                    if (code == 408 || code == 429 || code >= 500) {
+                        throw RetryableDownloadException("Server returned $code")
+                    }
+                    if (code !in 200..299) {
+                        error("Server returned $code")
+                    }
+                    if (conn.contentType?.contains("text/html", ignoreCase = true) == true) {
+                        error("Invalid APK response")
+                    }
+                    val append = start > 0 && code == 206
+                    val doneStart = if (append) start else 0L
+                    serverTotal = conn.contentLengthLong.takeIf { it > 0 }?.plus(doneStart) ?: -1L
+                    val progressTotal = if (serverTotal > 0) serverTotal else expectedSize
+                    conn.inputStream.use { input ->
+                        FileOutputStream(part, append).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var done = doneStart
+                            var last = Int.MIN_VALUE
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                val pct = if (progressTotal > 0) (done * 100 / progressTotal).toInt().coerceIn(0, 100) else -1
+                                if (pct != last) {
+                                    last = pct
+                                    val progress = if (pct >= 0) pct / 100f else null
+                                    withContext(Dispatchers.Main) { onProgress(progress) }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                val requiredSize = if (serverTotal > 0) serverTotal else if (exactSize) expectedSize else -1L
+                if (requiredSize > 0 && part.length() != requiredSize) {
+                    part.delete()
+                    throw RetryableDownloadException("Download incomplete")
+                }
+                if (sha256.isNotEmpty() && !sha256Of(part).equals(sha256, true)) {
+                    part.delete()
+                    error("Checksum mismatch")
+                }
+                if (file.exists()) file.delete()
+                if (!part.renameTo(file)) {
+                    part.copyTo(file, overwrite = true)
+                    part.delete()
+                }
+                return@withContext file
+            } catch (e: RetryableDownloadException) {
+                lastError = e
+            } catch (e: IOException) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Download failed")
+    }
+
+    private class RetryableDownloadException(message: String) : IOException(message)
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
+class InstallResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        if (context == null || intent == null) return
+        ApkInstaller.onInstallResult(context, intent)
+    }
+}
