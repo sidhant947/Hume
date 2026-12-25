@@ -52,6 +52,7 @@ data class App(
     val added: Long,
     val lastUpdated: Long,
     val screenshots: List<String>,
+    val aiAssisted: Boolean = false,
     val versions: List<AppVersion> = emptyList(),
 ) {
     val latest: AppVersion? get() = versions.firstOrNull()
@@ -146,6 +147,7 @@ private fun readCatalogApp(reader: JsonReader): App? {
     var added = 0L
     var lastUpdated = 0L
     var screenshots: List<String> = emptyList()
+    var aiAssisted = false
 
     reader.beginObject()
     while (reader.hasNext()) {
@@ -165,6 +167,7 @@ private fun readCatalogApp(reader: JsonReader): App? {
             "added" -> added = reader.nextLongOrZero()
             "lastUpdated" -> lastUpdated = reader.nextLongOrZero()
             "screenshots" -> screenshots = reader.readStringArray()
+            "aiAssisted" -> aiAssisted = reader.nextBooleanOrFalse()
             else -> reader.skipValue()
         }
     }
@@ -186,6 +189,7 @@ private fun readCatalogApp(reader: JsonReader): App? {
         added = added,
         lastUpdated = lastUpdated,
         screenshots = screenshots,
+        aiAssisted = aiAssisted,
     )
 }
 
@@ -203,6 +207,14 @@ private fun JsonReader.nextLongOrZero(): Long =
         0L
     } else {
         nextLong()
+    }
+
+private fun JsonReader.nextBooleanOrFalse(): Boolean =
+    if (peek() == JsonToken.NULL) {
+        nextNull()
+        false
+    } else {
+        runCatching { nextBoolean() }.getOrDefault(false)
     }
 
 private fun JsonReader.readStringArray(): List<String> {
