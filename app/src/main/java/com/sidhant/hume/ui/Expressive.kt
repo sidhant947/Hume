@@ -182,6 +182,7 @@ fun AppRowTrailingStatus(
         }
         else -> {
             val (label, bg, fg) = when {
+                task is PackageTask.Failed && task.isConflict -> Triple("Conflict", cs.errorContainer, cs.onErrorContainer)
                 task is PackageTask.Failed -> Triple("Retry", cs.errorContainer, cs.onErrorContainer)
                 isCached && (installedCode == null || hasUpdate) -> Triple("Install", cs.primary, cs.onPrimary)
                 hasUpdate -> Triple("Update", cs.primaryContainer, cs.onPrimaryContainer)

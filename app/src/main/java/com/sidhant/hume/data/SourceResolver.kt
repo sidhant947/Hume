@@ -556,7 +556,8 @@ object SourceResolver {
     }
 
     private fun normalizeVersion(raw: String?): List<Int>? {
-        val cleaned = raw?.trim()?.removePrefix("v")?.removePrefix("V") ?: return null
+        val cleaned = raw?.trim()?.removePrefix("v")?.removePrefix("V")
+            ?.replace(Regex("(?<=[a-zA-Z])\\d+(?=[a-zA-Z])"), "") ?: return null
         if (cleaned.isEmpty()) return null
         val nums = Regex("\\d+").findAll(cleaned).mapNotNull { it.value.toIntOrNull() }.toList()
         return nums.takeIf { it.isNotEmpty() }

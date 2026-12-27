@@ -1135,8 +1135,8 @@ private fun ExploreTab(
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
+            searchBar()
             if (searching) {
-                searchBar()
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1217,9 +1217,6 @@ private fun ExploreTab(
                         state = listState,
                         contentPadding = PaddingValues(top = 0.dp, bottom = 32.dp),
                     ) {
-                        item(key = "search_bar") {
-                            searchBar()
-                        }
                         if (searchFocused && recentSearches.isNotEmpty()) {
                             item(key = "recent_searches") {
                                 LazyRow(
@@ -2156,8 +2153,10 @@ private fun AppScreen(
         }
     }
     var conflictUninstallMessage by remember(app.packageName) { mutableStateOf<String?>(null) }
-    val inspectFile = remember(cachedFile, installedCode, app.packageName) {
-        cachedFile ?: if (installedCode != null) {
+    val updating = installedCode != null && compatible != null &&
+        SourceResolver.isNewerVersion(installedVersionName, compatible.versionName)
+    val inspectFile = remember(cachedFile, installedCode, updating, app.packageName) {
+        cachedFile ?: if (installedCode != null && !updating) {
             runCatching { File(context.packageManager.getApplicationInfo(app.packageName, 0).sourceDir) }.getOrNull()
         } else {
             null
@@ -2229,8 +2228,6 @@ private fun AppScreen(
     }
     val scrollState = rememberScrollState()
     val scrolled by remember { derivedStateOf { scrollState.value > 120 } }
-    val updating = installedCode != null && compatible != null &&
-        SourceResolver.isNewerVersion(installedVersionName, compatible.versionName)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -3665,21 +3662,12 @@ private fun AppBottomBar(
                 else -> null
             }
             if (conflictBanner != null) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        conflictBanner.first,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (conflictBanner.second) {
-                        TextButton(onClick = onUninstallConflict) { Text("Uninstall") }
-                    }
-                }
+                Text(
+                    conflictBanner.first,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                )
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -3781,6 +3769,24 @@ private fun AppBottomBar(
                             LoadingIndicator(Modifier.size(22.dp))
                             Spacer(Modifier.width(10.dp))
                             Text("Installing…", style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                    conflictBanner?.second == true -> {
+                        Button(
+                            onClick = onUninstallConflict,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            shapes = btnShapes,
+                            modifier = Modifier.weight(1f).then(btnMod),
+                        ) {
+                            Text("Uninstall", style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (cachedFile != null) {
+                            FilledTonalIconButton(onClick = onDeleteCached, modifier = sideMod, shapes = iconShapes) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete downloaded APK")
+                            }
                         }
                     }
                     cachedFile != null && (installedCode == null || updating) -> {
@@ -4237,7 +4243,10 @@ private fun AppsTab(
                                             FilledTonalButton(
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (!ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context)) {
+                                                    if (task is PackageTask.Failed && task.isConflict) {
+                                                        ApkInstaller.clearError(app.packageName)
+                                                        ApkInstaller.uninstall(context, app.packageName)
+                                                    } else if (!ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context)) {
                                                         ApkInstaller.openInstallSettings(context)
                                                     } else if (cached != null) {
                                                         ApkInstaller.startInstallCached(context, app.packageName, cached)
@@ -4249,6 +4258,7 @@ private fun AppsTab(
                                             ) {
                                                 Text(
                                                     when {
+                                                        task is PackageTask.Failed && task.isConflict -> "Uninstall"
                                                         task is PackageTask.Failed -> "Retry"
                                                         cached != null -> "Install"
                                                         else -> "Update"
