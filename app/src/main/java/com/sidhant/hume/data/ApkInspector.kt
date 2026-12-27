@@ -107,6 +107,31 @@ object ApkInspector {
         Triple("com/microsoft/clarity", "Microsoft Clarity", "Profiling"),
     )
 
+    fun normalizeCertHash(raw: String): String =
+        raw.filter { it.isLetterOrDigit() }.uppercase().chunked(2).joinToString(":")
+
+    fun sameCertHash(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        return a.filter { it.isLetterOrDigit() }.equals(b.filter { it.isLetterOrDigit() }, ignoreCase = true)
+    }
+
+    fun apkSignerSha256(context: Context, apkFile: File): String? = runCatching {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.path, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.path, flags)
+        } ?: return@runCatching null
+        extractSigningCert(info)?.let { formatSha256(it.encoded) }
+    }.getOrNull()
+
+    fun installedSignerSha256(context: Context, packageName: String): String? = runCatching {
+        loadInstalledPackage(context.packageManager, packageName)?.let(::extractSigningCert)?.let { formatSha256(it.encoded) }
+    }.getOrNull()
+
     suspend fun inspect(context: Context, apkFile: File, packageName: String): ApkReport? = withContext(Dispatchers.IO) {
         runCatching {
             val pm = context.packageManager

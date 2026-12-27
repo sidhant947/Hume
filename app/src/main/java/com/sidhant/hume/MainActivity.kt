@@ -2,15 +2,20 @@
 
 package com.sidhant.hume
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterExitState
@@ -191,16 +196,21 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sidhant.hume.data.AntiFeature
+import com.sidhant.hume.data.ApkAsset
 import com.sidhant.hume.data.ApkInstaller
 import com.sidhant.hume.data.ApkInspector
 import com.sidhant.hume.data.ApkReport
 import com.sidhant.hume.data.App
 import com.sidhant.hume.data.AppVersion
+import com.sidhant.hume.data.HumeBackupData
+import com.sidhant.hume.data.HumePrefs
 import com.sidhant.hume.data.ImageCache
 import com.sidhant.hume.data.PackageTask
 import com.sidhant.hume.data.SourceResolver
+import com.sidhant.hume.data.UpdateCheckJobService
 import com.sidhant.hume.data.loadCatalog
 import com.sidhant.hume.data.refreshCatalog
+import rikka.shizuku.Shizuku
 import com.sidhant.hume.ui.AppRowTrailingStatus
 import com.sidhant.hume.ui.ExpressiveEmptyState
 import com.sidhant.hume.ui.ExpressiveSectionTitle
@@ -209,26 +219,43 @@ import com.sidhant.hume.ui.expressivePress
 import com.sidhant.hume.ui.iconTonalPair
 import com.sidhant.hume.ui.reveal
 import com.sidhant.hume.ui.theme.HumeTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private var pendingSharedUrl by mutableStateOf<String?>(null)
+
+    private fun extractSharedRepoUrl(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+        return Regex("""https?://\S+""").findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ')', ']') }
+            .firstOrNull { SourceResolver.parseRepo(it) != null }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSharedRepoUrl(intent)?.let { pendingSharedUrl = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ImageCache.init(cacheDir)
+        pendingSharedUrl = extractSharedRepoUrl(intent)
         enableEdgeToEdge()
         setContent {
-            val prefs = remember { getSharedPreferences("hume", MODE_PRIVATE) }
+            val prefs = remember { getSharedPreferences(HumePrefs.PREFS_NAME, MODE_PRIVATE) }
             var themeMode by rememberSaveable { mutableStateOf(prefs.getString("theme", "system") ?: "system") }
             var githubToken by rememberSaveable { mutableStateOf(prefs.getString("github_token", "") ?: "") }
             var favorites by remember {
@@ -237,8 +264,28 @@ class MainActivity : ComponentActivity() {
             var autoDeleteApk by rememberSaveable {
                 mutableStateOf(prefs.getBoolean("auto_delete_apk", true))
             }
-            LaunchedEffect(autoDeleteApk) {
+            var includePrereleases by rememberSaveable {
+                mutableStateOf(prefs.getBoolean("include_prereleases", false))
+            }
+            var installMethod by rememberSaveable {
+                mutableStateOf(prefs.getString("install_method", "standard") ?: "standard")
+            }
+            var bgCheckEnabled by rememberSaveable {
+                mutableStateOf(prefs.getBoolean("bg_check_enabled", false))
+            }
+            var bgCheckWifiOnly by rememberSaveable {
+                mutableStateOf(prefs.getBoolean("bg_check_wifi_only", true))
+            }
+            var bgCheckHours by rememberSaveable {
+                mutableIntStateOf(prefs.getInt("bg_check_hours", 12).takeIf { it in setOf(6, 12, 24) } ?: 12)
+            }
+            var restoreNonce by remember { mutableIntStateOf(0) }
+            LaunchedEffect(autoDeleteApk, installMethod) {
                 ApkInstaller.autoDeleteAfterInstall = autoDeleteApk
+                ApkInstaller.installMethod = installMethod
+            }
+            LaunchedEffect(bgCheckEnabled, bgCheckWifiOnly, bgCheckHours) {
+                UpdateCheckJobService.schedule(this@MainActivity, bgCheckEnabled, bgCheckWifiOnly, bgCheckHours)
             }
             HumeTheme(
                 darkTheme = when (themeMode) {
@@ -252,8 +299,16 @@ class MainActivity : ComponentActivity() {
                     themeMode = themeMode,
                     githubToken = githubToken,
                     autoDeleteApk = autoDeleteApk,
+                    includePrereleases = includePrereleases,
+                    installMethod = installMethod,
+                    bgCheckEnabled = bgCheckEnabled,
+                    bgCheckWifiOnly = bgCheckWifiOnly,
+                    bgCheckHours = bgCheckHours,
                     favorites = favorites,
                     prefs = prefs,
+                    restoreNonce = restoreNonce,
+                    sharedRepoUrl = pendingSharedUrl,
+                    onConsumeSharedUrl = { pendingSharedUrl = null },
                     onThemeMode = {
                         themeMode = it
                         prefs.edit().putString("theme", it).apply()
@@ -266,6 +321,38 @@ class MainActivity : ComponentActivity() {
                     onAutoDeleteApk = {
                         autoDeleteApk = it
                         prefs.edit().putBoolean("auto_delete_apk", it).apply()
+                    },
+                    onIncludePrereleases = {
+                        includePrereleases = it
+                        prefs.edit().putBoolean("include_prereleases", it).apply()
+                    },
+                    onInstallMethod = {
+                        installMethod = it
+                        prefs.edit().putString("install_method", it).apply()
+                    },
+                    onBgCheckEnabled = {
+                        bgCheckEnabled = it
+                        prefs.edit().putBoolean("bg_check_enabled", it).apply()
+                    },
+                    onBgCheckWifiOnly = {
+                        bgCheckWifiOnly = it
+                        prefs.edit().putBoolean("bg_check_wifi_only", it).apply()
+                    },
+                    onBgCheckHours = {
+                        bgCheckHours = it
+                        prefs.edit().putInt("bg_check_hours", it).apply()
+                    },
+                    onBackupImported = { data ->
+                        themeMode = data.themeMode
+                        autoDeleteApk = data.autoDeleteApk
+                        includePrereleases = data.includePrereleases
+                        installMethod = data.installMethod
+                        bgCheckEnabled = data.bgCheckEnabled
+                        bgCheckWifiOnly = data.bgCheckWifiOnly
+                        bgCheckHours = data.bgCheckHours
+                        favorites = data.favorites
+                        SourceResolver.clearCache()
+                        restoreNonce++
                     },
                     onToggleFavorite = { pkg ->
                         val next = if (pkg in favorites) favorites - pkg else favorites + pkg
@@ -291,11 +378,25 @@ fun HumeApp(
     themeMode: String,
     githubToken: String,
     autoDeleteApk: Boolean,
+    includePrereleases: Boolean,
+    installMethod: String,
+    bgCheckEnabled: Boolean,
+    bgCheckWifiOnly: Boolean,
+    bgCheckHours: Int,
     favorites: Set<String>,
     prefs: android.content.SharedPreferences,
+    restoreNonce: Int,
+    sharedRepoUrl: String?,
+    onConsumeSharedUrl: () -> Unit,
     onThemeMode: (String) -> Unit,
     onGithubToken: (String) -> Unit,
     onAutoDeleteApk: (Boolean) -> Unit,
+    onIncludePrereleases: (Boolean) -> Unit,
+    onInstallMethod: (String) -> Unit,
+    onBgCheckEnabled: (Boolean) -> Unit,
+    onBgCheckWifiOnly: (Boolean) -> Unit,
+    onBgCheckHours: (Int) -> Unit,
+    onBackupImported: (HumeBackupData) -> Unit,
     onToggleFavorite: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -321,16 +422,59 @@ fun HumeApp(
         recentSearches = emptyList()
         prefs.edit().remove("recent_searches").apply()
     }
-    var customRepos by remember {
-        mutableStateOf(loadCustomRepos(prefs))
+    var customRepos by remember { mutableStateOf(HumePrefs.loadCustomRepos(prefs)) }
+    var ignoredUpdates by remember { mutableStateOf(HumePrefs.loadIgnoredUpdates(prefs)) }
+    var pinnedVersions by remember { mutableStateOf(HumePrefs.loadPinnedVersions(prefs)) }
+    var apkFilters by remember { mutableStateOf(HumePrefs.loadApkFilters(prefs)) }
+    var prereleaseApps by remember { mutableStateOf(HumePrefs.loadPrereleaseApps(prefs)) }
+    var pinnedCerts by remember { mutableStateOf(HumePrefs.loadPinnedCerts(prefs)) }
+    LaunchedEffect(restoreNonce) {
+        if (restoreNonce > 0) {
+            customRepos = HumePrefs.loadCustomRepos(prefs)
+            ignoredUpdates = HumePrefs.loadIgnoredUpdates(prefs)
+            pinnedVersions = HumePrefs.loadPinnedVersions(prefs)
+            apkFilters = HumePrefs.loadApkFilters(prefs)
+            prereleaseApps = HumePrefs.loadPrereleaseApps(prefs)
+            pinnedCerts = HumePrefs.loadPinnedCerts(prefs)
+        }
     }
-    var ignoredUpdates by remember {
-        mutableStateOf(loadIgnoredUpdates(prefs))
+    LaunchedEffect(pinnedCerts) {
+        ApkInstaller.pinnedCerts = pinnedCerts
     }
     var addRepoOpen by rememberSaveable { mutableStateOf(false) }
+    var addRepoInitialUrl by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(sharedRepoUrl) {
+        if (!sharedRepoUrl.isNullOrBlank()) {
+            addRepoInitialUrl = sharedRepoUrl
+            addRepoOpen = true
+            onConsumeSharedUrl()
+        }
+    }
     val saveCustomRepos: (List<App>) -> Unit = { list ->
         customRepos = list
-        saveCustomReposPrefs(prefs, list)
+        HumePrefs.saveCustomRepos(prefs, list)
+    }
+    val savePinnedVersion: (String, String?) -> Unit = { pkg, ver ->
+        val next = if (ver.isNullOrBlank()) pinnedVersions - pkg else pinnedVersions + (pkg to ver)
+        pinnedVersions = next
+        HumePrefs.savePinnedVersions(prefs, next)
+    }
+    val saveApkFilter: (String, String?) -> Unit = { pkg, regex ->
+        val trimmed = regex?.trim().orEmpty()
+        val next = if (trimmed.isEmpty()) apkFilters - pkg else apkFilters + (pkg to trimmed)
+        apkFilters = next
+        HumePrefs.saveApkFilters(prefs, next)
+    }
+    val savePrereleaseApp: (String, Boolean) -> Unit = { pkg, enabled ->
+        val next = if (enabled) prereleaseApps + pkg else prereleaseApps - pkg
+        prereleaseApps = next
+        HumePrefs.savePrereleaseApps(prefs, next)
+    }
+    val savePinnedCert: (String, String?) -> Unit = { pkg, hash ->
+        val norm = hash?.let(ApkInspector::normalizeCertHash).orEmpty()
+        val next = if (norm.isEmpty()) pinnedCerts - pkg else pinnedCerts + (pkg to norm)
+        pinnedCerts = next
+        HumePrefs.savePinnedCerts(prefs, next)
     }
     val clearIgnoredUpdates: () -> Unit = {
         ignoredUpdates = emptyMap()
@@ -365,7 +509,7 @@ fun HumeApp(
     val skipUpdate: (String, String) -> Unit = { pkg, ver ->
         val next = ignoredUpdates + (pkg to ver)
         ignoredUpdates = next
-        saveIgnoredUpdatesPrefs(prefs, next)
+        HumePrefs.saveIgnoredUpdates(prefs, next)
         updates = updates.filterNot { (app, _) -> app.packageName == pkg }
     }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -410,13 +554,23 @@ fun HumeApp(
             scope.launch {
                 isRefreshing = true
                 if (force) SourceResolver.clearCache()
-                val installedCatalogApps = loadedApps.filter { it.packageName in installed }
+                val repoSiblings = SourceResolver.siblingsByRepo(loadedApps)
+                val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
                 val sem = Semaphore(4)
                 val found = coroutineScope {
                     installedCatalogApps.map { app ->
                         async {
                             sem.withPermit {
-                                val res = SourceResolver.resolve(app.sourceCode, githubToken, forceRefresh = force, forUpdateCheck = true)
+                                val res = SourceResolver.resolve(
+                                    sourceCode = app.sourceCode,
+                                    githubToken = githubToken,
+                                    forceRefresh = force,
+                                    forUpdateCheck = true,
+                                    packageName = app.packageName,
+                                    siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
+                                    includePrereleases = includePrereleases || app.packageName in prereleaseApps,
+                                    apkFilterRegex = apkFilters[app.packageName],
+                                )
                                 val latest = res.latest ?: return@withPermit null
                                 if (ignoredUpdates[app.packageName] == latest.versionName) return@withPermit null
                                 val curName = installedNames[app.packageName]
@@ -435,14 +589,15 @@ fun HumeApp(
         }
     }
 
-    LaunchedEffect(state, installed, customRepos) {
+    LaunchedEffect(state, installed, customRepos, pinnedVersions, apkFilters, includePrereleases, prereleaseApps) {
         val loadedApps = (state as? LoadState.Loaded)?.apps?.let { customRepos + it } ?: return@LaunchedEffect
-        val installedCatalogApps = loadedApps.filter { it.packageName in installed }
+        val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
         if (installedCatalogApps.isNotEmpty() && updates.isEmpty()) {
             checkUpdates(false)
         } else {
             updates = updates.filter { (app, v) ->
                 app.packageName in installed &&
+                    app.packageName !in pinnedVersions &&
                     ignoredUpdates[app.packageName] != v.versionName &&
                     SourceResolver.isNewerVersion(installedNames[app.packageName], v.versionName)
             }
@@ -470,6 +625,7 @@ fun HumeApp(
         is LoadState.Failed -> ErrorScreen(s.message) { attempt++ }
         is LoadState.Loaded -> {
             val allApps = remember(s.apps, customRepos) { customRepos + s.apps }
+            val repoSiblings = remember(allApps) { SourceResolver.siblingsByRepo(allApps) }
             val sp = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
             val fx = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
             var lastApp by remember { mutableStateOf<App?>(null) }
@@ -503,7 +659,7 @@ fun HumeApp(
                                 },
                                 actions = {
                                     if (activeTab == MainTab.EXPLORE) {
-                                        IconButton(onClick = { addRepoOpen = true }, shapes = IconButtonDefaults.shapes()) {
+                                        IconButton(onClick = { addRepoInitialUrl = ""; addRepoOpen = true }, shapes = IconButtonDefaults.shapes()) {
                                             Icon(Icons.Default.Add, contentDescription = "Add repo URL")
                                         }
                                     }
@@ -511,7 +667,7 @@ fun HumeApp(
                                         FilledTonalButton(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                if (!ApkInstaller.canInstall(context)) {
+                                                if (!ApkInstaller.canUsePrivilegedInstaller() && !ApkInstaller.canInstall(context)) {
                                                     ApkInstaller.openInstallSettings(context)
                                                 } else {
                                                     ApkInstaller.updateAll(context, updates.map { (a, v) -> a.packageName to v })
@@ -601,6 +757,9 @@ fun HumeApp(
                                             selectedCategory = it
                                             scope.launch { categoryListState.scrollToItem(0) }
                                         },
+                                        onOpenApps = {
+                                            activeTab = MainTab.APPS
+                                        },
                                     )
                                     MainTab.CATEGORIES -> CategoriesTab(
                                         apps = allApps,
@@ -671,9 +830,21 @@ fun HumeApp(
                                 themeMode = themeMode,
                                 githubToken = githubToken,
                                 autoDeleteApk = autoDeleteApk,
+                                includePrereleases = includePrereleases,
+                                installMethod = installMethod,
+                                bgCheckEnabled = bgCheckEnabled,
+                                bgCheckWifiOnly = bgCheckWifiOnly,
+                                bgCheckHours = bgCheckHours,
+                                prefs = prefs,
                                 onThemeMode = onThemeMode,
                                 onGithubToken = onGithubToken,
                                 onAutoDeleteApk = onAutoDeleteApk,
+                                onIncludePrereleases = onIncludePrereleases,
+                                onInstallMethod = onInstallMethod,
+                                onBgCheckEnabled = onBgCheckEnabled,
+                                onBgCheckWifiOnly = onBgCheckWifiOnly,
+                                onBgCheckHours = onBgCheckHours,
+                                onBackupImported = onBackupImported,
                                 onBack = { settingsOpen = false },
                                 onRefreshIndex = {
                                     settingsOpen = false
@@ -720,6 +891,16 @@ fun HumeApp(
                                             selectedPackage = null
                                         },
                                         githubToken = githubToken,
+                                        siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
+                                        globalIncludePrereleases = includePrereleases,
+                                        appIncludePrereleases = app.packageName in prereleaseApps,
+                                        apkFilterRegex = apkFilters[app.packageName].orEmpty(),
+                                        pinnedVersion = pinnedVersions[app.packageName],
+                                        pinnedCert = pinnedCerts[app.packageName].orEmpty(),
+                                        onAppIncludePrereleases = { savePrereleaseApp(app.packageName, it) },
+                                        onApkFilterRegex = { saveApkFilter(app.packageName, it) },
+                                        onPinnedVersion = { savePinnedVersion(app.packageName, it) },
+                                        onPinnedCert = { savePinnedCert(app.packageName, it) },
                                         task = tasks[app.packageName],
                                         related = remember(allApps, app) {
                                             allApps.filter {
@@ -744,9 +925,14 @@ fun HumeApp(
                         AddRepoDialog(
                             githubToken = githubToken,
                             existingApps = allApps,
-                            onDismiss = { addRepoOpen = false },
+                            initialUrl = addRepoInitialUrl,
+                            onDismiss = {
+                                addRepoOpen = false
+                                addRepoInitialUrl = ""
+                            },
                             onAdded = { newApp ->
                                 addRepoOpen = false
+                                addRepoInitialUrl = ""
                                 val existing = allApps.firstOrNull {
                                     it.sourceCode.equals(newApp.sourceCode, ignoreCase = true)
                                 }
@@ -819,16 +1005,25 @@ private fun ExploreTab(
     onOpen: (App) -> Unit,
     onRefresh: () -> Unit,
     onOpenCategory: (String) -> Unit,
+    onOpenApps: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val searching = query.isNotBlank()
     var searchFocused by remember { mutableStateOf(false) }
+    var searchInstalledOnly by rememberSaveable { mutableStateOf(false) }
+    var searchActiveOnly by rememberSaveable { mutableStateOf(false) }
     val updatePkgs = remember(updates) { updates.mapTo(HashSet()) { it.first.packageName } }
-    val results = remember(apps, query) {
+    val results = remember(apps, query, installed, searchInstalledOnly, searchActiveOnly) {
         val q = query.trim()
-        if (q.isEmpty()) emptyList() else apps.filter {
-            it.name.contains(q, true) || it.packageName.contains(q, true) || it.summary.contains(q, true)
+        if (q.isEmpty()) emptyList() else apps.filter { app ->
+            if (searchInstalledOnly && app.packageName !in installed) return@filter false
+            if (searchActiveOnly && app.isStale()) return@filter false
+            app.name.contains(q, true) ||
+                app.packageName.contains(q, true) ||
+                app.summary.contains(q, true) ||
+                app.authorName?.contains(q, true) == true ||
+                app.categories.any { it.contains(q, true) }
         }.sortedWith(
             compareByDescending<App> { it.name.startsWith(q, true) }
                 .thenByDescending { it.name.contains(q, true) }
@@ -837,20 +1032,39 @@ private fun ExploreTab(
                 .thenByDescending { it.lastUpdated },
         )
     }
+    val topCategories = remember(apps) {
+        apps.asSequence()
+            .flatMap { it.categories }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .map { it.key }
+    }
+    val activeTask = remember(tasks, apps) {
+        val entry = tasks.entries.firstOrNull { (_, t) ->
+            t is PackageTask.Downloading || t is PackageTask.Installing || t is PackageTask.Queued
+        } ?: return@remember null
+        val appName = apps.firstOrNull { it.packageName == entry.key }?.name ?: entry.key
+        appName to entry.value
+    }
     var discoverSeed by rememberSaveable { mutableIntStateOf(kotlin.random.Random.nextInt()) }
-    val spotlight = remember(discoverSeed, apps) {
+    val spotlights = remember(discoverSeed, apps) {
         val pool = apps.filter {
             !it.isStale() && it.featureGraphicUrl != null && it.summary.isNotEmpty()
-        }.take(40)
+        }.sortedByDescending { it.lastUpdated }
+            .take(60)
         if (pool.isNotEmpty()) {
-            pool[kotlin.random.Random(discoverSeed).nextInt(pool.size)]
+            pool.shuffled(kotlin.random.Random(discoverSeed)).take(5)
         } else {
-            apps.firstOrNull { !it.isStale() && it.iconUrl != null }
+            apps.filter { !it.isStale() && it.iconUrl != null }.take(1)
         }
     }
-    val freshPicks = remember(discoverSeed, spotlight) {
+    val spotlightPkgs = remember(spotlights) { spotlights.mapTo(HashSet()) { it.packageName } }
+    val freshPicks = remember(discoverSeed, spotlightPkgs, apps) {
         apps.filter {
-            it.packageName != spotlight?.packageName &&
+            it.packageName !in spotlightPkgs &&
                 !it.isStale() &&
                 it.summary.isNotEmpty() &&
                 it.iconUrl != null &&
@@ -859,6 +1073,20 @@ private fun ExploreTab(
             .take(60)
             .shuffled(kotlin.random.Random(discoverSeed))
             .take(8)
+    }
+    val freshPkgs = remember(freshPicks) { freshPicks.mapTo(HashSet()) { it.packageName } }
+    val newlyAdded = remember(apps, spotlightPkgs, freshPkgs) {
+        apps.filter {
+            it.packageName !in spotlightPkgs &&
+                it.packageName !in freshPkgs &&
+                it.added > 0L &&
+                it.summary.isNotEmpty() &&
+                it.iconUrl != null
+        }.sortedWith(
+            compareByDescending<App> { it.added }
+                .thenByDescending { it.lastUpdated }
+                .thenByDescending { it.featureGraphicUrl != null },
+        ).take(8)
     }
     val popular = remember(apps) {
         val byPkg = apps.associateBy { it.packageName }
@@ -876,60 +1104,72 @@ private fun ExploreTab(
         derivedStateOf { activeListState.firstVisibleItemIndex > 4 }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            TextField(
-                value = query,
-                onValueChange = onQuery,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .onFocusChanged { searchFocused = it.isFocused },
-                placeholder = { Text("Search apps") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQuery("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                colors = TextFieldDefaults.colors(
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-            )
-            if (searchFocused && !searching && recentSearches.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                ) {
-                    items(recentSearches, key = { "recent:$it" }) { term ->
-                        AssistChip(
-                            onClick = { onQuery(term) },
-                            label = { Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                    item(key = "clear_recent") {
-                        TextButton(onClick = onClearRecentSearches) {
-                            Text("Clear")
-                        }
+    val searchBar: @Composable () -> Unit = {
+        TextField(
+            value = query,
+            onValueChange = onQuery,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .onFocusChanged { searchFocused = it.isFocused },
+            placeholder = { Text("Search apps", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQuery("") }) {
+                        Icon(Icons.Default.Clear, contentDescription = "Clear search")
                     }
                 }
-            }
+            },
+            singleLine = true,
+            shape = CircleShape,
+            colors = TextFieldDefaults.colors(
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        )
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
             if (searching) {
+                searchBar()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${results.size} result${if (results.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                    FilterChip(
+                        selected = searchInstalledOnly,
+                        onClick = { searchInstalledOnly = !searchInstalledOnly },
+                        label = { Text("Installed", maxLines = 1, softWrap = false) },
+                    )
+                    FilterChip(
+                        selected = searchActiveOnly,
+                        onClick = { searchActiveOnly = !searchActiveOnly },
+                        label = { Text("Active", maxLines = 1, softWrap = false) },
+                    )
+                }
                 if (results.isEmpty()) {
                     ExpressiveEmptyState(
                         icon = Icons.Default.Search,
                         title = "No apps match \"${query.trim()}\"",
-                        body = "Try a different name or package identifier.",
+                        body = "Try a different name, author, category, or package ID.",
                     )
                 } else {
                     LazyColumn(
@@ -975,11 +1215,161 @@ private fun ExploreTab(
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         state = listState,
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                        contentPadding = PaddingValues(top = 0.dp, bottom = 32.dp),
                     ) {
-                        spotlight?.let { app ->
-                            item(key = "spotlight") {
-                                FeatureSpotlight(app, onOpen = { onOpen(app) }, modifier = Modifier.reveal(0))
+                        item(key = "search_bar") {
+                            searchBar()
+                        }
+                        if (searchFocused && recentSearches.isNotEmpty()) {
+                            item(key = "recent_searches") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                ) {
+                                    items(recentSearches, key = { "recent:$it" }) { term ->
+                                        AssistChip(
+                                            onClick = { onQuery(term) },
+                                            label = { Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        )
+                                    }
+                                    item(key = "clear_recent") {
+                                        TextButton(onClick = onClearRecentSearches) {
+                                            Text("Clear")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (topCategories.isNotEmpty()) {
+                            item(key = "quick_categories") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                ) {
+                                    items(topCategories, key = { "qcat:$it" }) { category ->
+                                        AssistChip(
+                                            onClick = { onOpenCategory(category) },
+                                            label = { Text(category, maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (activeTask != null || updates.isNotEmpty()) {
+                            item(key = "status_banner") {
+                                Surface(
+                                    onClick = onOpenApps,
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (activeTask != null) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                ) {
+                                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                if (activeTask != null) {
+                                                    val (name, t) = activeTask
+                                                    Text(
+                                                        when (t) {
+                                                            is PackageTask.Downloading -> "Downloading $name"
+                                                            is PackageTask.Installing -> "Installing $name"
+                                                            else -> "Queued $name"
+                                                        },
+                                                        style = MaterialTheme.typography.titleSmallEmphasized,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (t is PackageTask.Downloading && t.progress != null) {
+                                                        Text(
+                                                            "${(t.progress * 100).toInt()}%",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        )
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        if (updates.size == 1) "1 update available" else "${updates.size} updates available",
+                                                        style = MaterialTheme.typography.titleSmallEmphasized,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    )
+                                                    Text(
+                                                        updates.take(3).joinToString(", ") { it.first.name },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                "View",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (activeTask != null) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                },
+                                                modifier = Modifier.padding(start = 12.dp),
+                                            )
+                                        }
+                                        val dl = activeTask?.second as? PackageTask.Downloading
+                                        if (dl != null) {
+                                            Spacer(Modifier.height(8.dp))
+                                            if (dl.progress == null) {
+                                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                            } else {
+                                                LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (spotlights.isNotEmpty()) {
+                            item(key = "spotlight_carousel") {
+                                val pagerState = rememberPagerState(pageCount = { spotlights.size })
+                                Column(Modifier.fillMaxWidth()) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { page ->
+                                        val app = spotlights[page]
+                                        FeatureSpotlight(app, onOpen = { onOpen(app) }, modifier = Modifier.reveal(0))
+                                    }
+                                    if (spotlights.size > 1) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            repeat(spotlights.size) { idx ->
+                                                val selected = pagerState.currentPage == idx
+                                                Box(
+                                                    Modifier
+                                                        .height(6.dp)
+                                                        .width(if (selected) 18.dp else 6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (selected) MaterialTheme.colorScheme.primary
+                                                            else MaterialTheme.colorScheme.outlineVariant,
+                                                        ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (freshPicks.isNotEmpty()) {
@@ -992,6 +1382,25 @@ private fun ExploreTab(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     itemsIndexed(freshPicks, key = { _, it -> "fresh:${it.packageName}" }) { idx, app ->
+                                        FreshPickCard(
+                                            app = app,
+                                            onOpen = { onOpen(app) },
+                                            modifier = Modifier.reveal(idx),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (newlyAdded.isNotEmpty()) {
+                            item(key = "new_header") {
+                                ExpressiveSectionTitle("Newly added", subtitle = "Latest additions to the catalog")
+                            }
+                            item(key = "new_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    itemsIndexed(newlyAdded, key = { _, it -> "new:${it.packageName}" }) { idx, app ->
                                         FreshPickCard(
                                             app = app,
                                             onOpen = { onOpen(app) },
@@ -1475,7 +1884,7 @@ private fun AppRow(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    val resolved = remember(app.sourceCode) { SourceResolver.cached(app.sourceCode)?.latest }
+    val resolved = remember(app.sourceCode, app.packageName) { SourceResolver.cached(app.sourceCode, app.packageName)?.latest }
     val stale = remember(app.lastUpdated) { app.isStale() }
     val isCached = remember(app.packageName, resolved, task) {
         resolved != null && (task is PackageTask.Downloaded ||
@@ -1678,6 +2087,16 @@ private fun AppScreen(
     onToggleFavorite: () -> Unit,
     onRemoveCustom: () -> Unit,
     githubToken: String,
+    siblingPackages: Set<String> = emptySet(),
+    globalIncludePrereleases: Boolean = false,
+    appIncludePrereleases: Boolean = false,
+    apkFilterRegex: String = "",
+    pinnedVersion: String? = null,
+    pinnedCert: String = "",
+    onAppIncludePrereleases: (Boolean) -> Unit = {},
+    onApkFilterRegex: (String?) -> Unit = {},
+    onPinnedVersion: (String?) -> Unit = {},
+    onPinnedCert: (String?) -> Unit = {},
     task: PackageTask?,
     related: List<App>,
     onBack: () -> Unit,
@@ -1686,19 +2105,39 @@ private fun AppScreen(
 ) {
     val context = LocalContext.current
     val repoRef = remember(app.sourceCode) { SourceResolver.parseRepo(app.sourceCode) }
-    var resolved by remember(app.packageName, app.sourceCode) {
-        mutableStateOf(SourceResolver.cached(app.sourceCode))
+    val allowPre = globalIncludePrereleases || appIncludePrereleases
+    var resolved by remember(app.packageName, app.sourceCode, siblingPackages, allowPre, apkFilterRegex) {
+        mutableStateOf(
+            SourceResolver.cached(
+                sourceCode = app.sourceCode,
+                packageName = app.packageName,
+                siblingPackages = siblingPackages,
+                includePrereleases = allowPre,
+                apkFilterRegex = apkFilterRegex,
+            ),
+        )
     }
-    var resolving by remember(app.packageName, app.sourceCode) { mutableStateOf(resolved == null) }
-    LaunchedEffect(app.packageName, app.sourceCode, githubToken) {
+    var resolving by remember(app.packageName, app.sourceCode, siblingPackages, allowPre, apkFilterRegex) {
+        mutableStateOf(resolved == null)
+    }
+    LaunchedEffect(app.packageName, app.sourceCode, githubToken, siblingPackages, allowPre, apkFilterRegex) {
         if (resolved == null) {
             resolving = true
-            resolved = SourceResolver.resolve(app.sourceCode, githubToken)
+            resolved = SourceResolver.resolve(
+                sourceCode = app.sourceCode,
+                githubToken = githubToken,
+                packageName = app.packageName,
+                siblingPackages = siblingPackages,
+                includePrereleases = allowPre,
+                apkFilterRegex = apkFilterRegex,
+            )
             resolving = false
         }
     }
     val compatible = resolved?.latest
     val latest = compatible ?: app.latest
+    var showVersionSheet by remember(app.packageName) { mutableStateOf(false) }
+    var showOptionsSheet by remember(app.packageName) { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<Int?>(null) }
     var cacheTick by remember(app.packageName) { mutableIntStateOf(0) }
     val cachedFile = remember(app.packageName, compatible, task, cacheTick) {
@@ -1707,6 +2146,16 @@ private fun AppScreen(
                 ?: ApkInstaller.cachedApk(context.cacheDir, app.packageName, v.versionCode, v.size, v.versionName)
         }
     }
+    val cachedSigMismatch by produceState<String?>(null, cachedFile, installedCode, app.packageName) {
+        value = if (cachedFile != null && installedCode != null) {
+            withContext(Dispatchers.IO) {
+                ApkInstaller.checkSignatureMismatch(context, cachedFile, app.packageName)
+            }
+        } else {
+            null
+        }
+    }
+    var conflictUninstallMessage by remember(app.packageName) { mutableStateOf<String?>(null) }
     val inspectFile = remember(cachedFile, installedCode, app.packageName) {
         cachedFile ?: if (installedCode != null) {
             runCatching { File(context.packageManager.getApplicationInfo(app.packageName, 0).sourceDir) }.getOrNull()
@@ -1856,6 +2305,7 @@ private fun AppScreen(
                 updating = updating,
                 task = task,
                 cachedFile = cachedFile,
+                signatureMismatchMessage = cachedSigMismatch,
                 onAction = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     when {
@@ -1863,7 +2313,7 @@ private fun AppScreen(
                             context.packageManager.getLaunchIntentForPackage(app.packageName)?.let(context::startActivity)
                         }
                         compatible == null -> Unit
-                        !ApkInstaller.canInstall(context) -> {
+                        !ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context) -> {
                             pendingPermissionInstall = true
                             ApkInstaller.openInstallSettings(context)
                         }
@@ -1888,8 +2338,9 @@ private fun AppScreen(
                 },
                 onUninstallConflict = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    ApkInstaller.clearError(app.packageName)
-                    ApkInstaller.uninstall(context, app.packageName)
+                    conflictUninstallMessage = (task as? PackageTask.Failed)?.message
+                        ?: cachedSigMismatch
+                        ?: ApkInstaller.signatureConflictMessage(context, app.packageName)
                 },
             )
         },
@@ -2038,7 +2489,34 @@ private fun AppScreen(
                     val totalDownloads = resolved?.totalDownloads ?: 0L
                     val showDownloads = resolving || totalDownloads > 0
                     val cellMod = Modifier.widthIn(min = 92.dp).padding(horizontal = 8.dp)
-                    StatCell(value = verValue, label = "Version", modifier = cellMod)
+                    val versionList = resolved?.versions.orEmpty()
+                    if (versionList.isNotEmpty()) {
+                        Column(
+                            cellMod
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showVersionSheet = true
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                verValue,
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (pinnedVersion != null) "Pinned" else "Version ▾",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (pinnedVersion != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        StatCell(value = verValue, label = "Version", modifier = cellMod)
+                    }
                     VerticalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
                     StatCell(value = sizeValue, label = "Size", modifier = cellMod)
                     if (showDownloads) {
@@ -2062,6 +2540,26 @@ private fun AppScreen(
                             if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = if (isFavorite) "Remove from saved" else "Save app",
                             tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    VerticalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    StatActionCell(
+                        label = "Options",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showOptionsSheet = true
+                        },
+                        modifier = cellMod,
+                    ) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "App options",
+                            tint = if (appIncludePrereleases || apkFilterRegex.isNotBlank() || pinnedVersion != null || pinnedCert.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -2227,7 +2725,7 @@ private fun AppScreen(
                 }
             }
 
-            val links = remember(app) {
+            val links = remember(app, isCustom) {
                 listOfNotNull(
                     app.sourceCode?.let { "Source code" to it },
                     app.website?.let { "Website" to it },
@@ -2237,7 +2735,7 @@ private fun AppScreen(
                     app.authorWebsite?.let { "Author" to it },
                     app.authorEmail?.let { "Email author" to "mailto:$it" },
                 ) + app.donation.map { "Donate" to it } +
-                    ("F-Droid page" to "https://f-droid.org/packages/${app.packageName}/")
+                    if (!isCustom) listOf("F-Droid page" to "https://f-droid.org/packages/${app.packageName}/") else emptyList()
             }
             SectionHeader("Links")
             InfoCard {
@@ -2270,6 +2768,39 @@ private fun AppScreen(
             }
         }
 
+        conflictUninstallMessage?.let { reason ->
+            AlertDialog(
+                onDismissRequest = { conflictUninstallMessage = null },
+                title = { Text("Uninstall ${app.name}?") },
+                text = {
+                    Text(
+                        "$reason\n\nBack up anything you need inside ${app.name} before uninstalling.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            conflictUninstallMessage = null
+                            ApkInstaller.clearError(app.packageName)
+                            ApkInstaller.uninstall(context, app.packageName)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        shapes = ButtonDefaults.shapes(),
+                    ) {
+                        Text("Uninstall")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { conflictUninstallMessage = null }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
         viewer?.let { start ->
             ScreenshotViewer(app.screenshots, start) { viewer = null }
         }
@@ -2277,6 +2808,387 @@ private fun AppScreen(
         if (showApkReport && report != null) {
             ApkInspectSheet(report = report, onDismiss = { showApkReport = false })
         }
+        if (showVersionSheet) {
+            VersionPickerSheet(
+                versions = resolved?.versions.orEmpty(),
+                pinnedVersion = pinnedVersion,
+                onDismiss = { showVersionSheet = false },
+                onInstallVersion = { chosen ->
+                    showVersionSheet = false
+                    if (!ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context)) {
+                        ApkInstaller.openInstallSettings(context)
+                    } else {
+                        ApkInstaller.startDownloadAndInstall(context, app.packageName, chosen)
+                    }
+                },
+                onTogglePin = { ver ->
+                    onPinnedVersion(if (pinnedVersion == ver) null else ver)
+                },
+            )
+        }
+        if (showOptionsSheet) {
+            val currentAssets = compatible?.assets.orEmpty()
+            val detectedCert = remember(inspectFile, app.packageName, installedCode) {
+                inspectFile?.let { ApkInspector.apkSignerSha256(context, it) }
+                    ?: if (installedCode != null) ApkInspector.installedSignerSha256(context, app.packageName) else null
+            }
+            AppOptionsSheet(
+                globalIncludePrereleases = globalIncludePrereleases,
+                appIncludePrereleases = appIncludePrereleases,
+                apkFilterRegex = apkFilterRegex,
+                currentAssets = currentAssets,
+                activePinnedVersion = pinnedVersion,
+                pinCandidate = installedVersionName?.takeIf { it.isNotBlank() } ?: compatible?.versionName,
+                pinnedCert = pinnedCert,
+                detectedCert = detectedCert,
+                onDismiss = { showOptionsSheet = false },
+                onAppIncludePrereleases = onAppIncludePrereleases,
+                onApkFilterRegex = onApkFilterRegex,
+                onPinnedVersion = onPinnedVersion,
+                onPinnedCert = onPinnedCert,
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun VersionPickerSheet(
+    versions: List<AppVersion>,
+    pinnedVersion: String?,
+    onDismiss: () -> Unit,
+    onInstallVersion: (AppVersion) -> Unit,
+    onTogglePin: (String) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var expandedIdx by remember { mutableIntStateOf(0) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text("Versions & assets", style = MaterialTheme.typography.titleLargeEmphasized)
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                versions.forEachIndexed { idx, v ->
+                    val isPinned = pinnedVersion == v.versionName
+                    val isExpanded = expandedIdx == idx
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expandedIdx = if (isExpanded) -1 else idx },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "v${v.versionName.removePrefix("v")}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                        )
+                                        if (v.prerelease) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            ) {
+                                                Text(
+                                                    "Pre",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        if (isPinned) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                            ) {
+                                                Text(
+                                                    "Pinned",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val meta = listOfNotNull(
+                                        v.added.takeIf { it > 0 }?.let(::formatDate),
+                                        v.size.takeIf { it > 0 }?.let(::formatSize),
+                                        if (v.assets.size > 1) "${v.assets.size} APKs" else null,
+                                    ).joinToString(" · ")
+                                    if (meta.isNotEmpty()) {
+                                        Text(
+                                            meta,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { onTogglePin(v.versionName) }) {
+                                    Text(if (isPinned) "Unpin" else "Pin")
+                                }
+                                FilledTonalButton(
+                                    onClick = { onInstallVersion(v) },
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = ButtonDefaults.SmallContentPadding,
+                                ) {
+                                    Text("Install")
+                                }
+                            }
+                            if (isExpanded && v.assets.size > 1) {
+                                Spacer(Modifier.height(10.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                Spacer(Modifier.height(8.dp))
+                                v.assets.forEach { asset ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                onInstallVersion(
+                                                    v.copy(
+                                                        apkUrl = asset.url,
+                                                        size = asset.size,
+                                                        assets = listOf(asset),
+                                                    ),
+                                                )
+                                            }
+                                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                asset.name,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (asset.size > 0) {
+                                                Text(
+                                                    formatSize(asset.size),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "Install",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(start = 10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppOptionsSheet(
+    globalIncludePrereleases: Boolean,
+    appIncludePrereleases: Boolean,
+    apkFilterRegex: String,
+    currentAssets: List<ApkAsset>,
+    activePinnedVersion: String?,
+    pinCandidate: String?,
+    pinnedCert: String,
+    detectedCert: String?,
+    onDismiss: () -> Unit,
+    onAppIncludePrereleases: (Boolean) -> Unit,
+    onApkFilterRegex: (String?) -> Unit,
+    onPinnedVersion: (String?) -> Unit,
+    onPinnedCert: (String?) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var filterDraft by remember(apkFilterRegex) { mutableStateOf(apkFilterRegex) }
+    var certDraft by remember(pinnedCert) { mutableStateOf(pinnedCert) }
+    val regexInvalid = remember(filterDraft) {
+        filterDraft.isNotBlank() && runCatching { Regex(filterDraft.trim(), RegexOption.IGNORE_CASE) }.isFailure
+    }
+    val matchCount = remember(filterDraft, currentAssets) {
+        if (filterDraft.isBlank() || regexInvalid) null
+        else runCatching {
+            val r = Regex(filterDraft.trim(), RegexOption.IGNORE_CASE)
+            currentAssets.count { r.containsMatchIn(it.name) }
+        }.getOrNull()
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("App options", style = MaterialTheme.typography.titleLargeEmphasized)
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Include pre-releases", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (globalIncludePrereleases) "Enabled globally in Settings" else "Show beta and RC tags for this app",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = globalIncludePrereleases || appIncludePrereleases,
+                        enabled = !globalIncludePrereleases,
+                        onCheckedChange = onAppIncludePrereleases,
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Pin version", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            activePinnedVersion?.let { "Pinned at v$it (updates skipped)" }
+                                ?: "Skip update checks for this app",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = activePinnedVersion != null,
+                        onCheckedChange = { checked ->
+                            onPinnedVersion(if (checked) pinCandidate ?: "pinned" else null)
+                        },
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("APK filename filter (regex)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        when {
+                            regexInvalid -> "Invalid regular expression"
+                            matchCount != null -> "Matches $matchCount of ${currentAssets.size} APK(s) in current release"
+                            else -> "Example: libre|arm64"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (regexInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = filterDraft,
+                        onValueChange = { filterDraft = it },
+                        singleLine = true,
+                        isError = regexInvalid,
+                        placeholder = { Text("libre|foss", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (apkFilterRegex.isNotBlank() || filterDraft.isNotBlank()) {
+                            TextButton(onClick = {
+                                filterDraft = ""
+                                onApkFilterRegex(null)
+                            }) { Text("Clear") }
+                        }
+                        FilledTonalButton(
+                            enabled = !regexInvalid && filterDraft.trim() != apkFilterRegex,
+                            onClick = { onApkFilterRegex(filterDraft.trim().ifEmpty { null }) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Save") }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pinned signing certificate (SHA-256)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Block installs unless the APK matches this signer hash.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = certDraft,
+                        onValueChange = { certDraft = it },
+                        maxLines = 2,
+                        placeholder = { Text("AA:BB:CC:…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        if (detectedCert != null) {
+                            TextButton(onClick = {
+                                certDraft = detectedCert
+                                onPinnedCert(detectedCert)
+                            }) { Text("Use current") }
+                        }
+                        if (pinnedCert.isNotBlank() || certDraft.isNotBlank()) {
+                            TextButton(onClick = {
+                                certDraft = ""
+                                onPinnedCert(null)
+                            }) { Text("Clear") }
+                        }
+                        FilledTonalButton(
+                            enabled = ApkInspector.normalizeCertHash(certDraft) != pinnedCert,
+                            onClick = { onPinnedCert(certDraft.trim().ifEmpty { null }) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Save") }
+                    }
+                }
+            }
         }
     }
 }
@@ -2729,6 +3641,7 @@ private fun AppBottomBar(
     updating: Boolean,
     task: PackageTask?,
     cachedFile: File?,
+    signatureMismatchMessage: String? = null,
     onAction: () -> Unit,
     onCancel: () -> Unit,
     onDeleteCached: () -> Unit,
@@ -2746,19 +3659,24 @@ private fun AppBottomBar(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            if (task is PackageTask.Failed) {
+            val conflictBanner = when {
+                task is PackageTask.Failed -> task.message to task.isConflict
+                signatureMismatchMessage != null && updating -> signatureMismatchMessage to true
+                else -> null
+            }
+            if (conflictBanner != null) {
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        task.message,
+                        conflictBanner.first,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
                     )
-                    if (task.isConflict) {
+                    if (conflictBanner.second) {
                         TextButton(onClick = onUninstallConflict) { Text("Uninstall") }
                     }
                 }
@@ -3260,16 +4178,7 @@ private fun AppsTab(
                         }
                     }
                 } else {
-                    if (ignoredCount > 0) {
-                    item(key = "ignored_footer") {
-                        Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
-                            TextButton(onClick = onClearIgnored) {
-                                Text("Show $ignoredCount skipped update${if (ignoredCount == 1) "" else "s"}")
-                            }
-                        }
-                    }
-                }
-                if (installedApps.isNotEmpty()) {
+                    if (installedApps.isNotEmpty()) {
                         item(key = "updates_header") {
                             ExpressiveSectionTitle("Available updates", subtitle = "${updates.size} ready")
                         }
@@ -3328,7 +4237,7 @@ private fun AppsTab(
                                             FilledTonalButton(
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (!ApkInstaller.canInstall(context)) {
+                                                    if (!ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context)) {
                                                         ApkInstaller.openInstallSettings(context)
                                                     } else if (cached != null) {
                                                         ApkInstaller.startInstallCached(context, app.packageName, cached)
@@ -3498,15 +4407,69 @@ private fun SettingsScreen(
     themeMode: String,
     githubToken: String,
     autoDeleteApk: Boolean,
+    includePrereleases: Boolean,
+    installMethod: String,
+    bgCheckEnabled: Boolean,
+    bgCheckWifiOnly: Boolean,
+    bgCheckHours: Int,
+    prefs: android.content.SharedPreferences,
     onThemeMode: (String) -> Unit,
     onGithubToken: (String) -> Unit,
     onAutoDeleteApk: (Boolean) -> Unit,
+    onIncludePrereleases: (Boolean) -> Unit,
+    onInstallMethod: (String) -> Unit,
+    onBgCheckEnabled: (Boolean) -> Unit,
+    onBgCheckWifiOnly: (Boolean) -> Unit,
+    onBgCheckHours: (Int) -> Unit,
+    onBackupImported: (HumeBackupData) -> Unit,
     onBack: () -> Unit,
     onRefreshIndex: () -> Unit,
     cacheDir: File,
 ) {
+    val settingsContext = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     var tokenDraft by rememberSaveable(githubToken) { mutableStateOf(githubToken) }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+    var shizukuAvailable by remember { mutableStateOf(ApkInstaller.isShizukuAvailable()) }
+    var shizukuGranted by remember { mutableStateOf(ApkInstaller.isShizukuGranted()) }
+    DisposableEffect(Unit) {
+        val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            shizukuAvailable = ApkInstaller.isShizukuAvailable()
+            shizukuGranted = grantResult == PackageManager.PERMISSION_GRANTED
+        }
+        runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+        onDispose { runCatching { Shizuku.removeRequestPermissionResultListener(listener) } }
+    }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onBgCheckEnabled(granted)
+    }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val res = runCatching {
+                val json = HumePrefs.exportBackupJson(prefs)
+                settingsContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Could not open file")
+            }
+            backupStatus = res.fold({ "Backup exported" }, { "Export failed: ${it.message}" })
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val res = runCatching {
+                val raw = settingsContext.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
+                    ?: error("Could not read file")
+                HumePrefs.importBackupJson(prefs, raw).getOrThrow()
+            }
+            backupStatus = res.fold(
+                { data ->
+                    onBackupImported(data)
+                    "Backup restored (${data.customRepos.size} custom, ${data.favorites.size} saved)"
+                },
+                { "Import failed: ${it.message}" },
+            )
+        }
+    }
     val imageBytes = remember(tick) { ImageCache.diskSize() }
     val apkBytes = remember(tick) { ApkInstaller.cacheSize(cacheDir) }
     val modes = listOf(
@@ -3611,6 +4574,164 @@ private fun SettingsScreen(
                 }
             }
 
+            SectionHeader("Updates")
+            InfoCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Include pre-releases", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Allow beta and RC builds for all apps",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = includePrereleases,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onIncludePrereleases(it)
+                        },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Background update checks", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Notify when installed apps have updates",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = bgCheckEnabled,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(settingsContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onBgCheckEnabled(enabled)
+                            }
+                        },
+                    )
+                }
+                if (bgCheckEnabled) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Skip checks on metered networks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = bgCheckWifiOnly,
+                            onCheckedChange = onBgCheckWifiOnly,
+                        )
+                    }
+                    Text(
+                        "Check interval",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(6, 12, 24).forEach { hrs ->
+                            FilterChip(
+                                selected = bgCheckHours == hrs,
+                                onClick = { onBgCheckHours(hrs) },
+                                label = { Text("${hrs}h", maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            SectionHeader("Installer")
+            InfoCard {
+                Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "standard" to "Standard",
+                            "shizuku" to "Shizuku",
+                            "root" to "Root",
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = installMethod == key,
+                                onClick = {
+                                    shizukuAvailable = ApkInstaller.isShizukuAvailable()
+                                    shizukuGranted = ApkInstaller.isShizukuGranted()
+                                    onInstallMethod(key)
+                                },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                    Text(
+                        when (installMethod) {
+                            "shizuku" -> when {
+                                shizukuGranted -> "Shizuku connected for silent updates."
+                                shizukuAvailable -> "Shizuku running — grant permission to enable silent installs."
+                                else -> "Start Shizuku to install updates without prompts."
+                            }
+                            "root" -> "Uses su + pm install for silent updates."
+                            else -> "Uses Android's standard package installer."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (installMethod == "shizuku" && shizukuAvailable && !shizukuGranted) {
+                        FilledTonalButton(
+                            onClick = { ApkInstaller.requestShizukuPermission() },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Grant Shizuku permission") }
+                    }
+                }
+            }
+
+            SectionHeader("Backup")
+            InfoCard {
+                Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Export or restore custom repos, saved apps, filters, pins, and settings as JSON (excludes GitHub token).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { exportLauncher.launch("hume-backup.json") },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Export") }
+                        FilledTonalButton(
+                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Import") }
+                    }
+                    backupStatus?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
             SectionHeader("GitHub")
             InfoCard {
                 Column(Modifier.padding(vertical = 12.dp)) {
@@ -3628,7 +4749,7 @@ private fun SettingsScreen(
                         value = tokenDraft,
                         onValueChange = { tokenDraft = it },
                         singleLine = true,
-                        placeholder = { Text("ghp_…") },
+                        placeholder = { Text("ghp_…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -3660,7 +4781,6 @@ private fun SettingsScreen(
             }
 
             SectionHeader("About & compliance")
-            val settingsContext = LocalContext.current
             InfoCard {
                 Text(
                     "Open-source catalog with F-Droid metadata. APKs download directly from upstream GitHub, GitLab & Codeberg releases.",
@@ -3783,10 +4903,11 @@ private fun formatRelativeDate(ms: Long): String {
 private fun AddRepoDialog(
     githubToken: String,
     existingApps: List<App>,
+    initialUrl: String = "",
     onDismiss: () -> Unit,
     onAdded: (App) -> Unit,
 ) {
-    var urlInput by remember { mutableStateOf("") }
+    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -3810,7 +4931,7 @@ private fun AddRepoDialog(
                     },
                     singleLine = true,
                     enabled = !busy,
-                    placeholder = { Text("https://github.com/owner/repo") },
+                    placeholder = { Text("https://github.com/owner/repo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 errorText?.let {
@@ -3878,102 +4999,6 @@ private fun AddRepoDialog(
             TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
         },
     )
-}
-
-private fun loadCustomRepos(prefs: android.content.SharedPreferences): List<App> {
-    val jsonRaw = prefs.getString("custom_repos_json", "").orEmpty()
-    if (jsonRaw.isNotBlank()) {
-        return runCatching {
-            val arr = JSONArray(jsonRaw)
-            (0 until arr.length()).mapNotNull { i ->
-                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-                val sourceCode = obj.optString("sourceCode").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val ref = SourceResolver.parseRepo(sourceCode)
-                val pkg = obj.optString("packageName").takeIf { it.isNotBlank() }
-                    ?: ref?.let { "custom:${it.host.name.lowercase()}:${it.fullName}" }
-                    ?: return@mapNotNull null
-                App(
-                    packageName = pkg,
-                    name = obj.optString("name").takeIf { it.isNotBlank() } ?: ref?.repo ?: pkg,
-                    summary = obj.optString("summary").takeIf { it.isNotBlank() }
-                        ?: ref?.let { "${it.host.label} · ${it.fullName}" }.orEmpty(),
-                    description = obj.optString("description"),
-                    iconUrl = obj.optString("iconUrl").takeIf { it.isNotBlank() },
-                    featureGraphicUrl = obj.optString("featureGraphicUrl").takeIf { it.isNotBlank() },
-                    license = "",
-                    categories = listOf("Tools"),
-                    sourceCode = sourceCode,
-                    website = sourceCode,
-                    issueTracker = null,
-                    authorName = obj.optString("authorName").takeIf { it.isNotBlank() } ?: ref?.owner,
-                    added = obj.optLong("added", 0L),
-                    lastUpdated = obj.optLong("lastUpdated", 0L),
-                    screenshots = emptyList(),
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-    val raw = prefs.getString("custom_repos", "").orEmpty()
-    if (raw.isBlank()) return emptyList()
-    return raw.lines().mapNotNull { line ->
-        val ref = SourceResolver.parseRepo(line) ?: return@mapNotNull null
-        App(
-            packageName = "custom:${ref.host.name.lowercase()}:${ref.fullName}",
-            name = ref.repo,
-            summary = "${ref.host.label} · ${ref.fullName}",
-            description = "",
-            iconUrl = null,
-            featureGraphicUrl = null,
-            license = "",
-            categories = listOf("Tools"),
-            sourceCode = ref.webUrl,
-            website = ref.webUrl,
-            issueTracker = null,
-            authorName = ref.owner,
-            added = 0L,
-            lastUpdated = 0L,
-            screenshots = emptyList(),
-        )
-    }
-}
-
-private fun saveCustomReposPrefs(prefs: android.content.SharedPreferences, apps: List<App>) {
-    val arr = JSONArray()
-    apps.forEach { app ->
-        val sourceCode = app.sourceCode ?: return@forEach
-        arr.put(
-            JSONObject().apply {
-                put("packageName", app.packageName)
-                put("name", app.name)
-                put("summary", app.summary)
-                put("description", app.description)
-                put("iconUrl", app.iconUrl.orEmpty())
-                put("featureGraphicUrl", app.featureGraphicUrl.orEmpty())
-                put("sourceCode", sourceCode)
-                put("authorName", app.authorName.orEmpty())
-                put("added", app.added)
-                put("lastUpdated", app.lastUpdated)
-            },
-        )
-    }
-    prefs.edit()
-        .putString("custom_repos_json", arr.toString())
-        .putString("custom_repos", apps.mapNotNull { it.sourceCode }.joinToString("\n"))
-        .apply()
-}
-
-private fun loadIgnoredUpdates(prefs: android.content.SharedPreferences): Map<String, String> {
-    val raw = prefs.getString("ignored_updates", "").orEmpty()
-    if (raw.isBlank()) return emptyMap()
-    return raw.lines().mapNotNull { line ->
-        val idx = line.indexOf('|')
-        if (idx <= 0 || idx >= line.lastIndex) null
-        else line.substring(0, idx) to line.substring(idx + 1)
-    }.toMap()
-}
-
-private fun saveIgnoredUpdatesPrefs(prefs: android.content.SharedPreferences, map: Map<String, String>) {
-    prefs.edit().putString("ignored_updates", map.entries.joinToString("\n") { "${it.key}|${it.value}" }).apply()
 }
 
 private fun formatDate(ms: Long) = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ms))

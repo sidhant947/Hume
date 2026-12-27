@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -62,6 +63,37 @@ object ApkInstaller {
 
     @Volatile
     var autoDeleteAfterInstall: Boolean = true
+
+    @Volatile
+    var installMethod: String = "standard"
+
+    @Volatile
+    var pinnedCerts: Map<String, String> = emptyMap()
+
+    fun isShizukuAvailable(): Boolean = runCatching {
+        Shizuku.pingBinder()
+    }.getOrDefault(false)
+
+    fun isShizukuGranted(): Boolean = runCatching {
+        Shizuku.pingBinder() && !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    fun requestShizukuPermission(requestCode: Int = 9001) {
+        runCatching {
+            if (Shizuku.pingBinder() && !Shizuku.isPreV11()) {
+                Shizuku.requestPermission(requestCode)
+            }
+        }
+    }
+
+    fun canUsePrivilegedInstaller(packageName: String? = null, ownPackageName: String? = null): Boolean {
+        if (packageName != null && packageName == ownPackageName) return false
+        return when (installMethod) {
+            "shizuku" -> isShizukuGranted()
+            "root" -> true
+            else -> false
+        }
+    }
 
     fun apkFile(cacheDir: File, packageName: String, versionCode: Int, versionName: String = ""): File {
         val tag = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(32)
@@ -225,6 +257,43 @@ object ApkInstaller {
         }
     }
 
+    private val FDROID_INSTALLERS = setOf(
+        "org.fdroid.fdroid",
+        "org.fdroid.basic",
+        "com.looker.droidify",
+        "org.fdroid.fdroid.privileged",
+    )
+
+    private fun isInstalledFromFdroid(context: Context, packageName: String): Boolean {
+        val installer = runCatching {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                pm.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstallerPackageName(packageName)
+            }
+        }.getOrNull()
+        return installer != null && installer in FDROID_INSTALLERS
+    }
+
+    fun signatureConflictMessage(context: Context, packageName: String): String =
+        if (isInstalledFromFdroid(context, packageName)) {
+            "Installed from F-Droid with a different signature than this upstream APK. Installing requires uninstalling first, which permanently deletes the app's data."
+        } else {
+            "Different signature than the installed app. Installing requires uninstalling first, which permanently deletes the app's data."
+        }
+
+    fun checkSignatureMismatch(context: Context, file: File, packageName: String): String? {
+        val apkSigner = ApkInspector.apkSignerSha256(context, file) ?: return null
+        val installedSigner = ApkInspector.installedSignerSha256(context, packageName) ?: return null
+        return if (!ApkInspector.sameCertHash(apkSigner, installedSigner)) {
+            signatureConflictMessage(context, packageName)
+        } else {
+            null
+        }
+    }
+
     private suspend fun runDownloadAndInstall(
         context: Context,
         packageName: String,
@@ -248,7 +317,17 @@ object ApkInstaller {
                     }
                 }
             partFiles.remove(packageName)
-            if (!canInstall(context)) {
+            val archivePkg = runCatching {
+                context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (archivePkg != null && (archivePkg == packageName || packageName.startsWith("custom:"))) {
+                val mismatch = checkSignatureMismatch(context, file, archivePkg)
+                if (mismatch != null) {
+                    _tasks.update { it + (packageName to PackageTask.Failed(mismatch, isConflict = true)) }
+                    return
+                }
+            }
+            if (!canUsePrivilegedInstaller(packageName, context.packageName) && !canInstall(context)) {
                 _tasks.update { it + (packageName to PackageTask.Downloaded(file)) }
                 openInstallSettings(context)
                 return
@@ -274,7 +353,8 @@ object ApkInstaller {
         file: File,
         ask: Boolean,
     ) {
-        if (!canInstall(context)) {
+        val usePrivileged = canUsePrivilegedInstaller(packageName, context.packageName)
+        if (!usePrivileged && !canInstall(context)) {
             _tasks.update { it + (packageName to PackageTask.Downloaded(file)) }
             openInstallSettings(context)
             return
@@ -282,13 +362,49 @@ object ApkInstaller {
         val archivePkg = runCatching {
             context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
         }.getOrNull()?.takeIf { it.isNotBlank() }
-        val installPkg = archivePkg ?: packageName
+        if (archivePkg == null) {
+            file.delete()
+            _tasks.update {
+                it + (packageName to PackageTask.Failed("Could not read package name from downloaded APK."))
+            }
+            return
+        }
+        if (archivePkg != packageName && !packageName.startsWith("custom:")) {
+            file.delete()
+            _tasks.update {
+                it + (packageName to PackageTask.Failed("Wrong APK downloaded ($archivePkg instead of $packageName)."))
+            }
+            return
+        }
+        val installPkg = archivePkg
+        val apkSigner = ApkInspector.apkSignerSha256(context, file)
+        val pinned = pinnedCerts[packageName]?.takeIf { it.isNotBlank() }
+            ?: pinnedCerts[installPkg]?.takeIf { it.isNotBlank() }
+        if (pinned != null && !ApkInspector.sameCertHash(apkSigner, pinned)) {
+            file.delete()
+            _tasks.update {
+                it + (packageName to PackageTask.Failed("APK signature does not match pinned certificate."))
+            }
+            return
+        }
+        val mismatch = checkSignatureMismatch(context, file, installPkg)
+        if (mismatch != null) {
+            _tasks.update {
+                it + (packageName to PackageTask.Failed(mismatch, isConflict = true))
+            }
+            return
+        }
         _tasks.update { (it - packageName) + (installPkg to PackageTask.Installing) }
-        if (archivePkg != null && archivePkg != packageName) {
+        if (archivePkg != packageName) {
             _resolvedPackages.update { it + (packageName to archivePkg) }
         }
         try {
-            val (status, msg) = install(context, file, installPkg, ask)
+            val (status, msg) = when {
+                installPkg == context.packageName -> install(context, file, installPkg, ask)
+                installMethod == "shizuku" && isShizukuGranted() -> installWithShizuku(file)
+                installMethod == "root" -> installWithRoot(file)
+                else -> install(context, file, installPkg, ask)
+            }
             when (status) {
                 PackageInstaller.STATUS_SUCCESS -> {
                     if (autoDeleteAfterInstall) file.delete()
@@ -301,7 +417,7 @@ object ApkInstaller {
                     }
                 }
                 else -> {
-                    val (text, isConflict) = mapInstallFailure(status, msg)
+                    val (text, isConflict) = mapInstallFailure(status, msg, context, installPkg)
                     _tasks.update { it + (installPkg to PackageTask.Failed(text, isConflict)) }
                 }
             }
@@ -313,6 +429,47 @@ object ApkInstaller {
             _tasks.update {
                 it + (installPkg to PackageTask.Failed(t.message ?: "Could not start installer"))
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun installWithShizuku(file: File): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val process = Shizuku.newProcess(arrayOf("pm", "install", "-r", "-S", file.length().toString()), null, null)
+            runStreamInstall(process, file, "Shizuku")
+        }.getOrElse { e ->
+            PackageInstaller.STATUS_FAILURE to (e.message ?: "Shizuku install failed")
+        }
+    }
+
+    private suspend fun installWithRoot(file: File): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val process = ProcessBuilder("su", "-c", "pm install -r -S ${file.length()}").start()
+            runStreamInstall(process, file, "Root")
+        }.getOrElse { e ->
+            PackageInstaller.STATUS_FAILURE to (e.message ?: "Root install failed")
+        }
+    }
+
+    private fun runStreamInstall(process: Process, file: File, label: String): Pair<Int, String?> {
+        return try {
+            process.outputStream.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+                out.flush()
+            }
+            val stdout = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            val stderr = process.errorStream.bufferedReader().use { it.readText() }.trim()
+            val code = process.waitFor()
+            val combined = listOf(stdout, stderr).filter { it.isNotBlank() }.joinToString("\n")
+            if (code == 0 && stdout.contains("Success", ignoreCase = true)) {
+                PackageInstaller.STATUS_SUCCESS to null
+            } else if (combined.contains("UPDATE_INCOMPATIBLE", ignoreCase = true) || combined.contains("SIGNATURE", ignoreCase = true)) {
+                PackageInstaller.STATUS_FAILURE_CONFLICT to combined
+            } else {
+                PackageInstaller.STATUS_FAILURE to (combined.ifBlank { "$label install failed (exit $code)" })
+            }
+        } finally {
+            runCatching { process.destroy() }
         }
     }
 
@@ -410,9 +567,18 @@ object ApkInstaller {
         sessions[id]?.complete(status to intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
     }
 
-    internal fun mapInstallFailure(status: Int, message: String?): Pair<String, Boolean> = when (status) {
+    internal fun mapInstallFailure(
+        status: Int,
+        message: String?,
+        context: Context? = null,
+        packageName: String? = null,
+    ): Pair<String, Boolean> = when (status) {
         PackageInstaller.STATUS_FAILURE_CONFLICT ->
-            "Conflicts with an existing app (different signature). Uninstall the existing app first." to true
+            (if (context != null && packageName != null) {
+                signatureConflictMessage(context, packageName)
+            } else {
+                "Different signature than the installed app. Installing requires uninstalling first, which permanently deletes the app's data."
+            }) to true
         PackageInstaller.STATUS_FAILURE_STORAGE ->
             "Not enough storage space to install." to false
         PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->

@@ -29,6 +29,8 @@ data class AppVersion(
     val nativeCode: List<String> = emptyList(),
     val permissions: List<String> = emptyList(),
     val antiFeatures: List<AntiFeature> = emptyList(),
+    val prerelease: Boolean = false,
+    val assets: List<ApkAsset> = emptyList(),
 )
 
 data class App(
