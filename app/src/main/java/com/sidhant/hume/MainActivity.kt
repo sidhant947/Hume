@@ -1086,7 +1086,7 @@ private fun ExploreTab(
             compareByDescending<App> { it.added }
                 .thenByDescending { it.lastUpdated }
                 .thenByDescending { it.featureGraphicUrl != null },
-        ).take(8)
+        ).take(15)
     }
     val popular = remember(apps) {
         val byPkg = apps.associateBy { it.packageName }
@@ -2157,7 +2157,7 @@ private fun AppScreen(
         SourceResolver.isNewerVersion(installedVersionName, compatible.versionName)
     val inspectFile = remember(cachedFile, installedCode, updating, app.packageName) {
         cachedFile ?: if (installedCode != null && !updating) {
-            runCatching { File(context.packageManager.getApplicationInfo(app.packageName, 0).sourceDir) }.getOrNull()
+            runCatching { File(context.packageManager.getApplicationInfo(ApkInstaller.resolveInstalledPackage(context, app.packageName), 0).sourceDir) }.getOrNull()
         } else {
             null
         }
@@ -2307,7 +2307,7 @@ private fun AppScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     when {
                         installedCode != null && !updating -> {
-                            context.packageManager.getLaunchIntentForPackage(app.packageName)?.let(context::startActivity)
+                            ApkInstaller.launchIntent(context, app.packageName)?.let(context::startActivity)
                         }
                         compatible == null -> Unit
                         !ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context) -> {
@@ -2732,7 +2732,18 @@ private fun AppScreen(
                     app.authorWebsite?.let { "Author" to it },
                     app.authorEmail?.let { "Email author" to "mailto:$it" },
                 ) + app.donation.map { "Donate" to it } +
-                    if (!isCustom) listOf("F-Droid page" to "https://f-droid.org/packages/${app.packageName}/") else emptyList()
+                    if (!isCustom) {
+                        val reportUrl = "https://github.com/sidhant947/Hume/issues/new?title=" +
+                            Uri.encode("LLM/AI usage: ${app.name} (${app.packageName})") +
+                            "&body=" +
+                            Uri.encode("App Name: ${app.name}\nPackage ID: ${app.packageName}\nSource: ${app.sourceCode ?: "N/A"}\n\nDetails:\n")
+                        listOf(
+                            "F-Droid page" to "https://f-droid.org/packages/${app.packageName}/",
+                            "Report LLM/AI usage" to reportUrl,
+                        )
+                    } else {
+                        emptyList()
+                    }
             }
             SectionHeader("Links")
             InfoCard {
@@ -3647,7 +3658,7 @@ private fun AppBottomBar(
 ) {
     val context = LocalContext.current
     val launchIntent = remember(app.packageName, installedCode) {
-        if (installedCode != null) context.packageManager.getLaunchIntentForPackage(app.packageName) else null
+        if (installedCode != null) ApkInstaller.launchIntent(context, app.packageName) else null
     }
     val barShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     Surface(
@@ -4337,7 +4348,7 @@ private fun AppsTab(
                         val interactionSource = remember { MutableInteractionSource() }
                         val verName = installedNames[app.packageName].orEmpty()
                         val launchIntent = remember(app.packageName) {
-                            context.packageManager.getLaunchIntentForPackage(app.packageName)
+                            ApkInstaller.launchIntent(context, app.packageName)
                         }
                         SegmentedListItem(
                             onClick = { onOpen(app) },

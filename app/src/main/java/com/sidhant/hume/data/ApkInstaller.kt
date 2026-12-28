@@ -142,16 +142,61 @@ object ApkInstaller {
         }
     }
 
+    private val FLAVOR_SUFFIXES = setOf(
+        "web", "fdroid", "foss", "github", "gh", "libre", "release", "unofficial", "beta", "nightly",
+    )
+
+    private fun stripFlavor(pkg: String): String {
+        val dot = pkg.lastIndexOf('.')
+        return if (dot > 0 && pkg.substring(dot + 1).lowercase() in FLAVOR_SUFFIXES) {
+            pkg.substring(0, dot)
+        } else {
+            pkg
+        }
+    }
+
+    fun isCompatiblePackage(expected: String, actual: String): Boolean =
+        actual == expected || expected.startsWith("custom:") || stripFlavor(expected) == stripFlavor(actual)
+
+    fun resolveInstalledPackage(context: Context, packageName: String): String {
+        if (runCatching { context.packageManager.getPackageInfo(packageName, 0) }.isSuccess) {
+            return packageName
+        }
+        val base = stripFlavor(packageName)
+        return runCatching {
+            context.packageManager.getInstalledPackages(0)
+                .firstOrNull { stripFlavor(it.packageName) == base }
+                ?.packageName
+        }.getOrNull() ?: packageName
+    }
+
+    fun launchIntent(context: Context, packageName: String): Intent? =
+        context.packageManager.getLaunchIntentForPackage(packageName)
+            ?: resolveInstalledPackage(context, packageName)
+                .takeIf { it != packageName }
+                ?.let(context.packageManager::getLaunchIntentForPackage)
+
+    private fun <T> Map<String, T>.withFlavorAliases(): Map<String, T> {
+        val out = LinkedHashMap<String, T>(size + 16)
+        out.putAll(this)
+        for ((pkg, value) in this) {
+            val base = stripFlavor(pkg)
+            if (base != pkg && base !in out) out[base] = value
+        }
+        return out
+    }
+
     fun uninstall(context: Context, packageName: String) {
+        val target = resolveInstalledPackage(context, packageName)
         runCatching {
-            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$target"))
             if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }
     }
 
     fun installedVersionCode(context: Context, packageName: String): Int? = runCatching {
-        val info = context.packageManager.getPackageInfo(packageName, 0)
+        val info = context.packageManager.getPackageInfo(resolveInstalledPackage(context, packageName), 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt()
         else @Suppress("DEPRECATION") info.versionCode
     }.getOrNull()
@@ -159,7 +204,7 @@ object ApkInstaller {
     fun installedVersionNames(context: Context): Map<String, String> = runCatching {
         context.packageManager.getInstalledPackages(0).associate { info ->
             info.packageName to (info.versionName ?: "")
-        }
+        }.withFlavorAliases()
     }.getOrDefault(emptyMap())
 
     fun installedPackages(context: Context): Map<String, Int> = runCatching {
@@ -170,7 +215,7 @@ object ApkInstaller {
                 @Suppress("DEPRECATION") info.versionCode
             }
             info.packageName to code
-        }
+        }.withFlavorAliases()
     }.getOrDefault(emptyMap())
 
     fun observeInstalledPackages(context: Context): Flow<Map<String, Int>> = callbackFlow {
@@ -320,7 +365,7 @@ object ApkInstaller {
             val archivePkg = runCatching {
                 context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
             }.getOrNull()?.takeIf { it.isNotBlank() }
-            if (archivePkg != null && (archivePkg == packageName || packageName.startsWith("custom:"))) {
+            if (archivePkg != null && isCompatiblePackage(packageName, archivePkg)) {
                 val mismatch = checkSignatureMismatch(context, file, archivePkg)
                 if (mismatch != null) {
                     _tasks.update { it + (packageName to PackageTask.Failed(mismatch, isConflict = true)) }
@@ -369,7 +414,7 @@ object ApkInstaller {
             }
             return
         }
-        if (archivePkg != packageName && !packageName.startsWith("custom:")) {
+        if (!isCompatiblePackage(packageName, archivePkg)) {
             file.delete()
             _tasks.update {
                 it + (packageName to PackageTask.Failed("Wrong APK downloaded ($archivePkg instead of $packageName)."))
@@ -377,6 +422,7 @@ object ApkInstaller {
             return
         }
         val installPkg = archivePkg
+        val taskKey = if (packageName.startsWith("custom:")) installPkg else packageName
         val apkSigner = ApkInspector.apkSignerSha256(context, file)
         val pinned = pinnedCerts[packageName]?.takeIf { it.isNotBlank() }
             ?: pinnedCerts[installPkg]?.takeIf { it.isNotBlank() }
@@ -394,8 +440,8 @@ object ApkInstaller {
             }
             return
         }
-        _tasks.update { (it - packageName) + (installPkg to PackageTask.Installing) }
-        if (archivePkg != packageName) {
+        _tasks.update { (it - packageName) + (taskKey to PackageTask.Installing) }
+        if (archivePkg != packageName && packageName.startsWith("custom:")) {
             _resolvedPackages.update { it + (packageName to archivePkg) }
         }
         try {
@@ -408,26 +454,26 @@ object ApkInstaller {
             when (status) {
                 PackageInstaller.STATUS_SUCCESS -> {
                     if (autoDeleteAfterInstall) file.delete()
-                    _tasks.update { it - installPkg }
+                    _tasks.update { it - taskKey }
                 }
                 PackageInstaller.STATUS_FAILURE_ABORTED -> {
                     _tasks.update {
-                        if (file.exists()) it + (installPkg to PackageTask.Downloaded(file))
-                        else it - installPkg
+                        if (file.exists()) it + (taskKey to PackageTask.Downloaded(file))
+                        else it - taskKey
                     }
                 }
                 else -> {
                     val (text, isConflict) = mapInstallFailure(status, msg, context, installPkg)
-                    _tasks.update { it + (installPkg to PackageTask.Failed(text, isConflict)) }
+                    _tasks.update { it + (taskKey to PackageTask.Failed(text, isConflict)) }
                 }
             }
         } catch (t: Throwable) {
             if (t is CancellationException) {
-                _tasks.update { it - installPkg }
+                _tasks.update { it - taskKey }
                 throw t
             }
             _tasks.update {
-                it + (installPkg to PackageTask.Failed(t.message ?: "Could not start installer"))
+                it + (taskKey to PackageTask.Failed(t.message ?: "Could not start installer"))
             }
         }
     }

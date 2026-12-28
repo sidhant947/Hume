@@ -543,24 +543,45 @@ object SourceResolver {
     }
 
     fun isNewerVersion(installedVersion: String?, upstreamVersion: String?): Boolean {
-        val inst = normalizeVersion(installedVersion) ?: return false
-        val up = normalizeVersion(upstreamVersion) ?: return false
-        val len = maxOf(inst.size, up.size)
-        for (i in 0 until len) {
-            val a = inst.getOrElse(i) { 0 }
-            val b = up.getOrElse(i) { 0 }
-            if (b > a) return true
-            if (b < a) return false
+        val (instCore, instSuffix) = parseVersion(installedVersion) ?: return false
+        val (upCore, upSuffix) = parseVersion(upstreamVersion) ?: return false
+        val coreCmp = compareParts(instCore, upCore)
+        if (coreCmp != 0) return coreCmp < 0
+        return when {
+            upSuffix == null -> instSuffix != null
+            instSuffix == null -> false
+            else -> compareParts(instSuffix, upSuffix) < 0
         }
-        return false
     }
 
-    private fun normalizeVersion(raw: String?): List<Int>? {
-        val cleaned = raw?.trim()?.removePrefix("v")?.removePrefix("V")
-            ?.replace(Regex("(?<=[a-zA-Z])\\d+(?=[a-zA-Z])"), "") ?: return null
-        if (cleaned.isEmpty()) return null
-        val nums = Regex("\\d+").findAll(cleaned).mapNotNull { it.value.toIntOrNull() }.toList()
-        return nums.takeIf { it.isNotEmpty() }
+    private fun compareParts(a: List<Int>, b: List<Int>): Int {
+        val len = maxOf(a.size, b.size)
+        for (i in 0 until len) {
+            val av = a.getOrElse(i) { 0 }
+            val bv = b.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
+        }
+        return 0
+    }
+
+    private fun parseNums(s: String): List<Int> {
+        val cleaned = s.replace(Regex("(?<=[a-zA-Z])\\d+(?=[a-zA-Z])"), "")
+        return Regex("\\d+").findAll(cleaned).mapNotNull { it.value.toIntOrNull() }.toList()
+    }
+
+    private fun parseVersion(raw: String?): Pair<List<Int>, List<Int>?>? {
+        val base = raw?.trim()?.substringBefore('+')?.trim() ?: return null
+        val firstDigit = base.indexOfFirst { it.isDigit() }
+        if (firstDigit < 0) return null
+        val stripped = base.substring(firstDigit)
+        val dashIdx = stripped.indexOf('-')
+        if (dashIdx < 0) {
+            val nums = parseNums(stripped).takeIf { it.isNotEmpty() } ?: return null
+            return nums to null
+        }
+        val coreNums = parseNums(stripped.substring(0, dashIdx))
+        if (coreNums.isEmpty()) return null
+        return coreNums to parseNums(stripped.substring(dashIdx + 1))
     }
 
     private class RateLimitException(message: String) : RuntimeException(message)
