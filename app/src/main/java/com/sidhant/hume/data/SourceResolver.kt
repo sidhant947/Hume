@@ -70,6 +70,7 @@ object SourceResolver {
     )
 
     private val repoCache = ConcurrentHashMap<String, RawRepoReleases>()
+    private val fdroidCache = ConcurrentHashMap<String, ResolvedRelease>()
 
     private val BOILERPLATE_TOKENS = setOf(
         "com", "org", "net", "io", "me", "de", "fr", "ru", "uk", "eu", "ch", "at",
@@ -82,6 +83,20 @@ object SourceResolver {
 
     private val PKG_ID_REGEX = Regex("""(?:^|[^a-z0-9_])([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,})(?:$|[^a-z0-9_])""")
     private val TOKEN_SPLIT_REGEX = Regex("""[^a-z0-9]+""")
+    private val CLEAN_NUMS_REGEX = Regex("(?<=[a-zA-Z])\\d+(?=[a-zA-Z])")
+    private val DIGITS_REGEX = Regex("\\d+")
+    private val ISO_DATE_FORMAT = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
+    private val ABI_TOKENS = mapOf(
+        "arm64-v8a" to listOf("arm64-v8a", "arm64", "aarch64"),
+        "armeabi-v7a" to listOf("armeabi-v7a", "armeabi", "armv7", "arm32"),
+        "x86_64" to listOf("x86_64", "x64", "amd64"),
+        "x86" to listOf("x86", "i686"),
+    )
+    private val ALL_KNOWN_ABI_TOKENS = ABI_TOKENS.values.flatten()
 
     private fun repoCacheKey(ref: RepoRef): String =
         "${ref.host}:${ref.owner.lowercase()}/${ref.repo.lowercase()}"
@@ -111,11 +126,15 @@ object SourceResolver {
     ): ResolvedRelease? {
         val ref = parseRepo(sourceCode) ?: return null
         val raw = repoCache[repoCacheKey(ref)] ?: return null
-        return selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex).takeIf { it.error == null }
+        val primary = selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex)
+        if (primary.error == null && primary.versions.isNotEmpty()) return primary
+        val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("custom:") } ?: return null
+        return fdroidCache[pkg]
     }
 
     fun clearCache() {
         repoCache.clear()
+        fdroidCache.clear()
     }
 
     fun parseRepo(url: String?): RepoRef? {
@@ -181,7 +200,38 @@ object SourceResolver {
             }
             fetched
         }
-        selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex)
+        val primary = selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex)
+        if (primary.versions.isNotEmpty()) return@withContext primary
+        val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("custom:") }
+            ?: return@withContext primary
+        resolveFdroidFallback(pkg, forceRefresh) ?: primary
+    }
+
+    private fun resolveFdroidFallback(packageName: String, forceRefresh: Boolean): ResolvedRelease? {
+        if (!forceRefresh) fdroidCache[packageName]?.let { return it }
+        val json = runCatching {
+            httpGet("https://f-droid.org/api/v1/packages/${URLEncoder.encode(packageName, "UTF-8")}", emptyMap())
+        }.getOrNull() ?: return null
+        val arr = runCatching { JSONObject(json).optJSONArray("packages") }.getOrNull() ?: return null
+        val versions = ArrayList<AppVersion>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val vc = item.optInt("versionCode", 0)
+            if (vc <= 0) continue
+            val vn = item.optString("versionName", vc.toString()).ifBlank { vc.toString() }
+            val apkName = "${packageName}_$vc.apk"
+            val apkUrl = "https://f-droid.org/repo/$apkName"
+            versions.add(
+                AppVersion(
+                    versionName = vn,
+                    versionCode = vc,
+                    apkUrl = apkUrl,
+                    assets = listOf(ApkAsset(apkName, apkUrl, 0L)),
+                ),
+            )
+        }
+        if (versions.isEmpty()) return null
+        return ResolvedRelease(versions = versions).also { fdroidCache[packageName] = it }
     }
 
     private fun fetchGitHubWeb(ref: RepoRef): RawRepoReleases {
@@ -505,13 +555,6 @@ object SourceResolver {
         val sibTokens = siblings.flatMap(::packageTokens).toSet()
         val otherTokens = sibTokens - myTokens
         val strictMine = myTokens - sibTokens
-        val abiTokens = mapOf(
-            "arm64-v8a" to listOf("arm64-v8a", "arm64", "aarch64"),
-            "armeabi-v7a" to listOf("armeabi-v7a", "armeabi", "armv7", "arm32"),
-            "x86_64" to listOf("x86_64", "x64", "amd64"),
-            "x86" to listOf("x86", "i686"),
-        )
-        val allKnownTokens = abiTokens.values.flatten()
         fun score(asset: ApkAsset): Int {
             val n = asset.name.lowercase()
             var s = 0
@@ -522,7 +565,7 @@ object SourceResolver {
             if ("fdroid" in n) s -= 10
             var matchedAbi = false
             abis.forEachIndexed { idx, abi ->
-                val tokens = abiTokens[abi].orEmpty()
+                val tokens = ABI_TOKENS[abi].orEmpty()
                 if (tokens.any { it in n }) {
                     s += (1000 - idx * 100)
                     matchedAbi = true
@@ -531,7 +574,7 @@ object SourceResolver {
             if (!matchedAbi) {
                 if ("universal" in n || "all" in n || "noarch" in n) {
                     s += 400
-                } else if (allKnownTokens.none { it in n }) {
+                } else if (ALL_KNOWN_ABI_TOKENS.none { it in n }) {
                     s += 300
                 } else {
                     s -= 1000
@@ -565,8 +608,8 @@ object SourceResolver {
     }
 
     private fun parseNums(s: String): List<Int> {
-        val cleaned = s.replace(Regex("(?<=[a-zA-Z])\\d+(?=[a-zA-Z])"), "")
-        return Regex("\\d+").findAll(cleaned).mapNotNull { it.value.toIntOrNull() }.toList()
+        val cleaned = CLEAN_NUMS_REGEX.replace(s, "")
+        return DIGITS_REGEX.findAll(cleaned).mapNotNull { it.value.toIntOrNull() }.toList()
     }
 
     private fun parseVersion(raw: String?): Pair<List<Int>, List<Int>?>? {
@@ -593,22 +636,23 @@ object SourceResolver {
             setRequestProperty("User-Agent", "Hume/1.0")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
-        return try {
-            val code = conn.responseCode
-            if (code == 403 || code == 429) throw RateLimitException("Rate limited by host ($code)")
-            if (code !in 200..299) error("Host returned $code")
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
+        val code = conn.responseCode
+        if (code == 403 || code == 429) {
+            runCatching { conn.errorStream?.close() }
             conn.disconnect()
+            throw RateLimitException("Rate limited by host ($code)")
         }
+        if (code !in 200..299) {
+            runCatching { conn.errorStream?.close() }
+            conn.disconnect()
+            error("Host returned $code")
+        }
+        return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
     private fun parseIsoMs(iso: String): Long {
         if (iso.isBlank()) return 0L
-        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        return runCatching { fmt.parse(iso.take(19))?.time ?: 0L }.getOrDefault(0L)
+        return runCatching { ISO_DATE_FORMAT.get()?.parse(iso.take(19))?.time ?: 0L }.getOrDefault(0L)
     }
 
     suspend fun fetchFastlane(ref: RepoRef): FastlaneMetadata? = withContext(Dispatchers.IO) {

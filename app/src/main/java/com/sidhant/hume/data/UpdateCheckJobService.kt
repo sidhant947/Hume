@@ -20,6 +20,7 @@ import com.sidhant.hume.MainActivity
 import com.sidhant.hume.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -31,16 +32,26 @@ import kotlinx.coroutines.sync.withPermit
 class UpdateCheckJobService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var currentJob: Job? = null
+
     override fun onStartJob(params: JobParameters): Boolean {
         val appContext = applicationContext
-        scope.launch {
+        currentJob?.cancel()
+        val job = scope.launch {
             runCatching { checkAndNotify(appContext) }
             jobFinished(params, false)
         }
+        currentJob = job
+        job.invokeOnCompletion { if (currentJob === job) currentJob = null }
         return true
     }
 
-    override fun onStopJob(params: JobParameters): Boolean = true
+    override fun onStopJob(params: JobParameters): Boolean {
+        currentJob?.cancel()
+        currentJob = null
+        return true
+    }
 
     private suspend fun checkAndNotify(context: Context) {
         val prefs = context.getSharedPreferences(HumePrefs.PREFS_NAME, Context.MODE_PRIVATE)

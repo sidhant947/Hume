@@ -91,10 +91,18 @@ fun ExpressiveSectionTitle(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     onMore: (() -> Unit)? = null,
 ) {
     Row(
-        modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 20.dp, bottom = 8.dp),
+        modifier
+            .fillMaxWidth()
+            .padding(
+                start = horizontalPadding,
+                end = (horizontalPadding - 8.dp).coerceAtLeast(8.dp),
+                top = 20.dp,
+                bottom = 8.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -209,7 +217,7 @@ private val iconColors = LruCache<String, Color>(192)
 fun iconTonalPair(url: String?, fallbackBg: Color, fallbackFg: Color): Pair<Color, Color> {
     val dominant by produceState(url?.let { iconColors.get(it) }, url) {
         if (value != null || url.isNullOrEmpty()) return@produceState
-        val bmp = runCatching { ImageCache.load(url, 48) }.getOrNull() ?: return@produceState
+        val bmp = runCatching { ImageCache.load(url, 160) }.getOrNull() ?: return@produceState
         value = withContext(Dispatchers.Default) { dominantHueColor(bmp) }?.also { iconColors.put(url, it) }
     }
     val base = dominant ?: return fallbackBg to fallbackFg

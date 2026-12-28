@@ -47,6 +47,11 @@ sealed interface PackageTask {
     data class Failed(val message: String, val isConflict: Boolean = false) : PackageTask
 }
 
+data class InstalledSnapshot(
+    val codes: Map<String, Int> = emptyMap(),
+    val names: Map<String, String> = emptyMap(),
+)
+
 object ApkInstaller {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -60,6 +65,9 @@ object ApkInstaller {
 
     private val _resolvedPackages = MutableStateFlow<Map<String, String>>(emptyMap())
     val resolvedPackages: StateFlow<Map<String, String>> = _resolvedPackages.asStateFlow()
+
+    private val _cachedApkNames = MutableStateFlow<Set<String>>(emptySet())
+    val cachedApkNames: StateFlow<Set<String>> = _cachedApkNames.asStateFlow()
 
     @Volatile
     var autoDeleteAfterInstall: Boolean = true
@@ -78,13 +86,14 @@ object ApkInstaller {
         Shizuku.pingBinder() && !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    fun requestShizukuPermission(requestCode: Int = 9001) {
-        runCatching {
-            if (Shizuku.pingBinder() && !Shizuku.isPreV11()) {
-                Shizuku.requestPermission(requestCode)
-            }
+    fun requestShizukuPermission(requestCode: Int = 9001): Boolean = runCatching {
+        if (Shizuku.pingBinder() && !Shizuku.isPreV11()) {
+            Shizuku.requestPermission(requestCode)
+            true
+        } else {
+            false
         }
-    }
+    }.getOrDefault(false)
 
     fun canUsePrivilegedInstaller(packageName: String? = null, ownPackageName: String? = null): Boolean {
         if (packageName != null && packageName == ownPackageName) return false
@@ -95,10 +104,24 @@ object ApkInstaller {
         }
     }
 
-    fun apkFile(cacheDir: File, packageName: String, versionCode: Int, versionName: String = ""): File {
+    fun apkFileName(packageName: String, versionCode: Int, versionName: String = ""): String {
         val tag = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(32)
         val suffix = if (versionCode > 0) "$versionCode" else tag.ifEmpty { "latest" }
-        return File(cacheDir, "apks/$packageName-$suffix.apk")
+        return "$packageName-$suffix.apk"
+    }
+
+    fun apkFile(cacheDir: File, packageName: String, versionCode: Int, versionName: String = ""): File =
+        File(cacheDir, "apks/${apkFileName(packageName, versionCode, versionName)}")
+
+    fun refreshCachedApkIndex(cacheDir: File) {
+        scope.launch {
+            val names = File(cacheDir, "apks").listFiles()
+                ?.asSequence()
+                ?.filter { it.isFile && it.length() > 0 && it.name.endsWith(".apk") }
+                ?.mapTo(HashSet()) { it.name }
+                ?: emptySet()
+            _cachedApkNames.value = names
+        }
     }
 
     fun cachedApk(cacheDir: File, packageName: String, versionCode: Int, expectedSize: Long, versionName: String = "", exactSize: Boolean = false): File? =
@@ -110,6 +133,7 @@ object ApkInstaller {
         val file = apkFile(cacheDir, packageName, versionCode, versionName)
         file.delete()
         File(file.path + ".part").delete()
+        _cachedApkNames.update { it - file.name }
         _tasks.update { current ->
             val task = current[packageName]
             if (task is PackageTask.Downloaded || task is PackageTask.Failed) current - packageName else current
@@ -121,6 +145,7 @@ object ApkInstaller {
 
     fun clearCache(cacheDir: File) {
         File(cacheDir, "apks").listFiles()?.forEach { it.delete() }
+        _cachedApkNames.value = emptySet()
         _tasks.update { current ->
             current.filterValues { it is PackageTask.Downloading || it is PackageTask.Installing || it is PackageTask.Queued }
         }
@@ -218,12 +243,32 @@ object ApkInstaller {
         }.withFlavorAliases()
     }.getOrDefault(emptyMap())
 
-    fun observeInstalledPackages(context: Context): Flow<Map<String, Int>> = callbackFlow {
+    fun installedSnapshot(context: Context): InstalledSnapshot = runCatching {
+        val list = context.packageManager.getInstalledPackages(0)
+        val codes = HashMap<String, Int>(list.size)
+        val names = HashMap<String, String>(list.size)
+        for (info in list) {
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION") info.versionCode
+            }
+            codes[info.packageName] = code
+            names[info.packageName] = info.versionName ?: ""
+        }
+        InstalledSnapshot(codes.withFlavorAliases(), names.withFlavorAliases())
+    }.getOrDefault(InstalledSnapshot())
+
+    fun observeInstalledSnapshot(context: Context): Flow<InstalledSnapshot> = callbackFlow {
         val appContext = context.applicationContext
-        trySend(installedPackages(appContext))
+        launch(Dispatchers.IO) {
+            trySend(installedSnapshot(appContext))
+        }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                trySend(installedPackages(appContext))
+                launch(Dispatchers.IO) {
+                    trySend(installedSnapshot(appContext))
+                }
             }
         }
         val filter = IntentFilter().apply {
@@ -453,7 +498,10 @@ object ApkInstaller {
             }
             when (status) {
                 PackageInstaller.STATUS_SUCCESS -> {
-                    if (autoDeleteAfterInstall) file.delete()
+                    if (autoDeleteAfterInstall) {
+                        file.delete()
+                        _cachedApkNames.update { it - file.name }
+                    }
                     _tasks.update { it - taskKey }
                 }
                 PackageInstaller.STATUS_FAILURE_ABORTED -> {
@@ -692,7 +740,8 @@ object ApkInstaller {
                         FileOutputStream(part, append).use { out ->
                             val buf = ByteArray(64 * 1024)
                             var done = doneStart
-                            var last = Int.MIN_VALUE
+                            var lastPct = Int.MIN_VALUE
+                            var lastEmitNs = 0L
                             while (true) {
                                 currentCoroutineContext().ensureActive()
                                 val n = input.read(buf)
@@ -700,10 +749,12 @@ object ApkInstaller {
                                 out.write(buf, 0, n)
                                 done += n
                                 val pct = if (progressTotal > 0) (done * 100 / progressTotal).toInt().coerceIn(0, 100) else -1
-                                if (pct != last) {
-                                    last = pct
+                                val nowNs = System.nanoTime()
+                                if (pct != lastPct && (pct == 100 || pct < 0 || nowNs - lastEmitNs >= 150_000_000L)) {
+                                    lastPct = pct
+                                    lastEmitNs = nowNs
                                     val progress = if (pct >= 0) pct / 100f else null
-                                    withContext(Dispatchers.Main) { onProgress(progress) }
+                                    onProgress(progress)
                                 }
                             }
                         }
@@ -725,6 +776,7 @@ object ApkInstaller {
                     part.copyTo(file, overwrite = true)
                     part.delete()
                 }
+                _cachedApkNames.update { it + file.name }
                 return@withContext file
             } catch (e: RetryableDownloadException) {
                 lastError = e

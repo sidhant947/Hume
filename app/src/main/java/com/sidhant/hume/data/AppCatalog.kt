@@ -107,29 +107,29 @@ suspend fun refreshCatalog(filesDir: File, prefs: SharedPreferences): List<App>?
             setRequestProperty("User-Agent", "Hume/1.0")
             if (!etag.isNullOrEmpty()) setRequestProperty("If-None-Match", etag)
         }
-        try {
-            val code = conn.responseCode
-            if (code == 304 || code !in 200..299) return@withContext null
-            val tmp = File(filesDir, "catalog.json.tmp")
-            val dest = File(filesDir, "catalog.json")
-            conn.inputStream.use { input ->
-                tmp.outputStream().use { out -> input.copyTo(out) }
-            }
-            val parsed = tmp.inputStream().use(::parseCatalogStream)
-            if (parsed.isEmpty()) {
-                tmp.delete()
-                return@withContext null
-            }
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            conn.getHeaderField("ETag")?.let { prefs.edit().putString("catalog_etag", it).apply() }
-            memoryCatalog = parsed
-            parsed
-        } finally {
-            conn.disconnect()
+        val code = conn.responseCode
+        if (code == 304 || code !in 200..299) {
+            runCatching { conn.errorStream?.close() }
+            if (code != 304) conn.disconnect()
+            return@withContext null
         }
+        val tmp = File(filesDir, "catalog.json.tmp")
+        val dest = File(filesDir, "catalog.json")
+        conn.inputStream.use { input ->
+            tmp.outputStream().use { out -> input.copyTo(out) }
+        }
+        val parsed = tmp.inputStream().use(::parseCatalogStream)
+        if (parsed.isEmpty()) {
+            tmp.delete()
+            return@withContext null
+        }
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+        }
+        conn.getHeaderField("ETag")?.let { prefs.edit().putString("catalog_etag", it).apply() }
+        memoryCatalog = parsed
+        parsed
     }.getOrNull()
 }
 

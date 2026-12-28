@@ -42,12 +42,14 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -79,25 +81,35 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -112,6 +124,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -123,13 +136,14 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.ShapeDefaults
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -183,9 +197,12 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -205,6 +222,7 @@ import com.sidhant.hume.data.AppVersion
 import com.sidhant.hume.data.HumeBackupData
 import com.sidhant.hume.data.HumePrefs
 import com.sidhant.hume.data.ImageCache
+import com.sidhant.hume.data.InstalledSnapshot
 import com.sidhant.hume.data.PackageTask
 import com.sidhant.hume.data.SourceResolver
 import com.sidhant.hume.data.UpdateCheckJobService
@@ -223,6 +241,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -252,6 +271,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ImageCache.init(cacheDir)
+        ApkInstaller.refreshCachedApkIndex(cacheDir)
         pendingSharedUrl = extractSharedRepoUrl(intent)
         enableEdgeToEdge()
         setContent {
@@ -485,10 +505,12 @@ fun HumeApp(
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    val installed by ApkInstaller.observeInstalledPackages(context)
-        .collectAsState(initial = remember { ApkInstaller.installedPackages(context) })
-    var installedNames by remember { mutableStateOf(ApkInstaller.installedVersionNames(context)) }
+    val installedSnapshot by ApkInstaller.observeInstalledSnapshot(context)
+        .collectAsState(initial = InstalledSnapshot())
+    val installed = installedSnapshot.codes
+    val installedNames = installedSnapshot.names
     val tasks by ApkInstaller.tasks.collectAsState()
+    val cachedApkNames by ApkInstaller.cachedApkNames.collectAsState()
     val resolvedPackages by ApkInstaller.resolvedPackages.collectAsState()
     LaunchedEffect(resolvedPackages) {
         if (resolvedPackages.isEmpty()) return@LaunchedEffect
@@ -520,10 +542,6 @@ fun HumeApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(installed) {
-        installedNames = ApkInstaller.installedVersionNames(context)
-    }
-
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -539,51 +557,60 @@ fun HumeApp(
         val cached = loadCatalog(context)
         if (cached.isNotEmpty()) {
             state = LoadState.Loaded(cached)
-        }
-        val freshCatalog = refreshCatalog(context.filesDir, prefs)
-        if (freshCatalog != null) {
-            state = LoadState.Loaded(freshCatalog)
-        } else if (cached.isEmpty()) {
-            state = LoadState.Failed("Could not load app catalog")
+        } else {
+            val freshCatalog = refreshCatalog(context.filesDir, prefs)
+            if (freshCatalog != null) {
+                state = LoadState.Loaded(freshCatalog)
+            } else {
+                state = LoadState.Failed("Could not load app catalog")
+            }
         }
     }
 
-    val checkUpdates: (Boolean) -> Unit = { force ->
-        val loadedApps = (state as? LoadState.Loaded)?.apps?.let { customRepos + it }
-        if (loadedApps != null && !isRefreshing) {
+    val checkUpdates: (Boolean, Boolean) -> Unit = { force, refreshCatalogToo ->
+        if (!isRefreshing) {
             scope.launch {
                 isRefreshing = true
-                if (force) SourceResolver.clearCache()
-                val repoSiblings = SourceResolver.siblingsByRepo(loadedApps)
-                val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
-                val sem = Semaphore(4)
-                val found = coroutineScope {
-                    installedCatalogApps.map { app ->
-                        async {
-                            sem.withPermit {
-                                val res = SourceResolver.resolve(
-                                    sourceCode = app.sourceCode,
-                                    githubToken = githubToken,
-                                    forceRefresh = force,
-                                    forUpdateCheck = true,
-                                    packageName = app.packageName,
-                                    siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
-                                    includePrereleases = includePrereleases || app.packageName in prereleaseApps,
-                                    apkFilterRegex = apkFilters[app.packageName],
-                                )
-                                val latest = res.latest ?: return@withPermit null
-                                if (ignoredUpdates[app.packageName] == latest.versionName) return@withPermit null
-                                val curName = installedNames[app.packageName]
-                                if (SourceResolver.isNewerVersion(curName, latest.versionName)) {
-                                    app to latest
-                                } else {
-                                    null
+                if (refreshCatalogToo) {
+                    val freshCatalog = refreshCatalog(context.filesDir, prefs)
+                    if (freshCatalog != null) {
+                        state = LoadState.Loaded(freshCatalog)
+                    }
+                }
+                val loadedApps = (state as? LoadState.Loaded)?.apps?.let { customRepos + it }
+                if (loadedApps != null) {
+                    if (force) SourceResolver.clearCache()
+                    val repoSiblings = SourceResolver.siblingsByRepo(loadedApps)
+                    val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
+                    val sem = Semaphore(4)
+                    val found = coroutineScope {
+                        installedCatalogApps.map { app ->
+                            async {
+                                sem.withPermit {
+                                    val res = SourceResolver.resolve(
+                                        sourceCode = app.sourceCode,
+                                        githubToken = githubToken,
+                                        forceRefresh = force,
+                                        forUpdateCheck = true,
+                                        packageName = app.packageName,
+                                        siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
+                                        includePrereleases = includePrereleases || app.packageName in prereleaseApps,
+                                        apkFilterRegex = apkFilters[app.packageName],
+                                    )
+                                    val latest = res.latest ?: return@withPermit null
+                                    if (ignoredUpdates[app.packageName] == latest.versionName) return@withPermit null
+                                    val curName = installedNames[app.packageName]
+                                    if (SourceResolver.isNewerVersion(curName, latest.versionName)) {
+                                        app to latest
+                                    } else {
+                                        null
+                                    }
                                 }
                             }
-                        }
-                    }.awaitAll().filterNotNull()
+                        }.awaitAll().filterNotNull()
+                    }
+                    updates = found
                 }
-                updates = found
                 isRefreshing = false
             }
         }
@@ -593,7 +620,7 @@ fun HumeApp(
         val loadedApps = (state as? LoadState.Loaded)?.apps?.let { customRepos + it } ?: return@LaunchedEffect
         val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
         if (installedCatalogApps.isNotEmpty() && updates.isEmpty()) {
-            checkUpdates(false)
+            checkUpdates(false, false)
         } else {
             updates = updates.filter { (app, v) ->
                 app.packageName in installed &&
@@ -641,7 +668,9 @@ fun HumeApp(
             }
 
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-                Box(Modifier.fillMaxSize()) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val useRail = maxWidth >= 600.dp
+                    val horizontalMargin = if (useRail) 24.dp else 16.dp
                     Scaffold(
                         topBar = {
                             HumeTopBar(
@@ -681,7 +710,7 @@ fun HumeApp(
                                         }
                                     }
                                     if (activeTab == MainTab.APPS) {
-                                        IconButton(onClick = { checkUpdates(true) }, shapes = IconButtonDefaults.shapes()) {
+                                        IconButton(onClick = { checkUpdates(true, false) }, shapes = IconButtonDefaults.shapes()) {
                                             Icon(Icons.Default.Refresh, contentDescription = "Check updates")
                                         }
                                     }
@@ -692,77 +721,172 @@ fun HumeApp(
                             )
                         },
                         bottomBar = {
-                            NavigationBar {
-                                NavigationBarItem(
-                                    selected = activeTab == MainTab.EXPLORE,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        activeTab = MainTab.EXPLORE
-                                    },
-                                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                                    label = { Text("Explore", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                                )
-                                NavigationBarItem(
-                                    selected = activeTab == MainTab.CATEGORIES,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        activeTab = MainTab.CATEGORIES
-                                    },
-                                    icon = { Icon(Icons.Default.Menu, contentDescription = null) },
-                                    label = { Text("Categories", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                                )
-                                NavigationBarItem(
-                                    selected = activeTab == MainTab.APPS,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        activeTab = MainTab.APPS
-                                    },
-                                    icon = {
-                                        BadgedBox(
-                                            badge = {
-                                                if (updates.isNotEmpty()) {
-                                                    Badge { Text(updates.size.toString()) }
-                                                }
-                                            },
-                                        ) {
-                                            Icon(painterResource(R.drawable.ic_apps), contentDescription = null)
-                                        }
-                                    },
-                                    label = { Text("Apps", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                                )
+                            if (!useRail) {
+                                NavigationBar {
+                                    NavigationBarItem(
+                                        selected = activeTab == MainTab.EXPLORE,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = MainTab.EXPLORE
+                                        },
+                                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                        label = {
+                                            Text(
+                                                "Explore",
+                                                style = if (activeTab == MainTab.EXPLORE) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == MainTab.CATEGORIES,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = MainTab.CATEGORIES
+                                        },
+                                        icon = { Icon(Icons.Default.Menu, contentDescription = null) },
+                                        label = {
+                                            Text(
+                                                "Categories",
+                                                style = if (activeTab == MainTab.CATEGORIES) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == MainTab.APPS,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = MainTab.APPS
+                                        },
+                                        icon = {
+                                            BadgedBox(
+                                                badge = {
+                                                    if (updates.isNotEmpty()) {
+                                                        Badge { Text(updates.size.toString()) }
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(painterResource(R.drawable.ic_apps), contentDescription = null)
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                "Apps",
+                                                style = if (activeTab == MainTab.APPS) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         },
                     ) { inner ->
-                        Box(Modifier.fillMaxSize().padding(inner)) {
-                            savedStateHolder.SaveableStateProvider(activeTab.name) {
-                                when (activeTab) {
-                                    MainTab.EXPLORE -> ExploreTab(
-                                        apps = allApps,
-                                        installed = installed,
-                                        recentSearches = recentSearches,
-                                        tasks = tasks,
-                                        updates = updates,
-                                        query = query,
-                                        listState = homeListState,
-                                        searchState = searchListState,
-                                        isRefreshing = isRefreshing,
-                                        onQuery = { query = it },
-                                        onClearRecentSearches = clearRecentSearches,
-                                        onOpen = {
-                                            if (query.isNotBlank()) recordSearch(query)
-                                            selectedPackage = it.packageName
+                        Row(Modifier.fillMaxSize().padding(inner)) {
+                            if (useRail) {
+                                NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                                    NavigationRailItem(
+                                        selected = activeTab == MainTab.EXPLORE,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = MainTab.EXPLORE
                                         },
-                                        onRefresh = { checkUpdates(true) },
-                                        onOpenCategory = {
-                                            selectedCategory = it
-                                            scope.launch { categoryListState.scrollToItem(0) }
-                                        },
-                                        onOpenApps = {
-                                            activeTab = MainTab.APPS
+                                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                        label = {
+                                            Text(
+                                                "Explore",
+                                                style = if (activeTab == MainTab.EXPLORE) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         },
                                     )
+                                    NavigationRailItem(
+                                        selected = activeTab == MainTab.CATEGORIES,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = MainTab.CATEGORIES
+                                        },
+                                        icon = { Icon(Icons.Default.Menu, contentDescription = null) },
+                                        label = {
+                                            Text(
+                                                "Categories",
+                                                style = if (activeTab == MainTab.CATEGORIES) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                    NavigationRailItem(
+                                        selected = activeTab == MainTab.APPS,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeTab = MainTab.APPS
+                                        },
+                                        icon = {
+                                            BadgedBox(
+                                                badge = {
+                                                    if (updates.isNotEmpty()) {
+                                                        Badge { Text(updates.size.toString()) }
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(painterResource(R.drawable.ic_apps), contentDescription = null)
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                "Apps",
+                                                style = if (activeTab == MainTab.APPS) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                savedStateHolder.SaveableStateProvider(activeTab.name) {
+                                    when (activeTab) {
+                                        MainTab.EXPLORE -> ExploreTab(
+                                            apps = allApps,
+                                            installed = installed,
+                                            recentSearches = recentSearches,
+                                            tasks = tasks,
+                                            cachedApkNames = cachedApkNames,
+                                            updates = updates,
+                                            query = query,
+                                            listState = homeListState,
+                                            searchState = searchListState,
+                                            isRefreshing = isRefreshing,
+                                            horizontalMargin = horizontalMargin,
+                                            onQuery = { query = it },
+                                            onClearRecentSearches = clearRecentSearches,
+                                            onOpen = {
+                                                if (query.isNotBlank()) recordSearch(query)
+                                                selectedPackage = it.packageName
+                                            },
+                                            onRefresh = { checkUpdates(true, true) },
+                                            onOpenCategory = {
+                                                selectedCategory = it
+                                                scope.launch { categoryListState.scrollToItem(0) }
+                                            },
+                                            onOpenApps = {
+                                                activeTab = MainTab.APPS
+                                            },
+                                        )
                                     MainTab.CATEGORIES -> CategoriesTab(
                                         apps = allApps,
+                                        horizontalMargin = horizontalMargin,
                                         onOpenCategory = {
                                             selectedCategory = it
                                             scope.launch { categoryListState.scrollToItem(0) }
@@ -782,18 +906,21 @@ fun HumeApp(
                                         installedNames = installedNames,
                                         ignoredCount = ignoredUpdates.size,
                                         tasks = tasks,
+                                        cachedApkNames = cachedApkNames,
                                         isRefreshing = isRefreshing,
+                                        horizontalMargin = horizontalMargin,
                                         onOpen = { selectedPackage = it.packageName },
                                         onSkipUpdate = skipUpdate,
                                         onClearIgnored = {
                                             clearIgnoredUpdates()
-                                            checkUpdates(true)
+                                            checkUpdates(true, false)
                                         },
-                                        onRefreshIndex = { checkUpdates(true) },
+                                        onRefreshIndex = { checkUpdates(true, false) },
                                         cacheDir = context.cacheDir,
                                     )
                                 }
                             }
+                        }
                         }
                     }
                     AnimatedVisibility(
@@ -813,6 +940,7 @@ fun HumeApp(
                                     apps = allApps.filter { cat in it.categories },
                                     installed = installed,
                                     tasks = tasks,
+                                    cachedApkNames = cachedApkNames,
                                     listState = categoryListState,
                                     onBack = { selectedCategory = null },
                                     onOpen = { selectedPackage = it.packageName },
@@ -848,7 +976,7 @@ fun HumeApp(
                                 onBack = { settingsOpen = false },
                                 onRefreshIndex = {
                                     settingsOpen = false
-                                    checkUpdates(true)
+                                    checkUpdates(true, false)
                                 },
                                 cacheDir = context.cacheDir,
                             )
@@ -984,7 +1112,7 @@ private fun ErrorScreen(message: String, onRetry: () -> Unit) {
         ) {
             Text(message, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
-            Button(onClick = onRetry) { Text("Retry") }
+            Button(onClick = onRetry, shapes = ButtonDefaults.shapes()) { Text("Retry") }
         }
     }
 }
@@ -995,11 +1123,13 @@ private fun ExploreTab(
     installed: Map<String, Int>,
     recentSearches: List<String>,
     tasks: Map<String, PackageTask>,
+    cachedApkNames: Set<String>,
     updates: List<Pair<App, AppVersion>>,
     query: String,
     listState: LazyListState,
     searchState: LazyListState,
     isRefreshing: Boolean,
+    horizontalMargin: Dp = 16.dp,
     onQuery: (String) -> Unit,
     onClearRecentSearches: () -> Unit,
     onOpen: (App) -> Unit,
@@ -1013,34 +1143,51 @@ private fun ExploreTab(
     var searchFocused by remember { mutableStateOf(false) }
     var searchInstalledOnly by rememberSaveable { mutableStateOf(false) }
     var searchActiveOnly by rememberSaveable { mutableStateOf(false) }
-    val updatePkgs = remember(updates) { updates.mapTo(HashSet()) { it.first.packageName } }
-    val results = remember(apps, query, installed, searchInstalledOnly, searchActiveOnly) {
-        val q = query.trim()
-        if (q.isEmpty()) emptyList() else apps.filter { app ->
-            if (searchInstalledOnly && app.packageName !in installed) return@filter false
-            if (searchActiveOnly && app.isStale()) return@filter false
-            app.name.contains(q, true) ||
-                app.packageName.contains(q, true) ||
-                app.summary.contains(q, true) ||
-                app.authorName?.contains(q, true) == true ||
-                app.categories.any { it.contains(q, true) }
-        }.sortedWith(
-            compareByDescending<App> { it.name.startsWith(q, true) }
-                .thenByDescending { it.name.contains(q, true) }
-                .thenByDescending { !it.isStale() }
-                .thenByDescending { it.featureGraphicUrl != null || it.screenshots.isNotEmpty() }
-                .thenByDescending { it.lastUpdated },
-        )
+    var debouncedQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            delay(160)
+            debouncedQuery = query
+        }
     }
-    val topCategories = remember(apps) {
-        apps.asSequence()
-            .flatMap { it.categories }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .take(8)
-            .map { it.key }
+    val updatePkgs = remember(updates) { updates.mapTo(HashSet()) { it.first.packageName } }
+    val results by produceState(emptyList<App>(), apps, debouncedQuery, installed, searchInstalledOnly, searchActiveOnly) {
+        val q = debouncedQuery.trim()
+        value = if (q.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                apps.filter { app ->
+                    if (searchInstalledOnly && app.packageName !in installed) return@filter false
+                    if (searchActiveOnly && app.isStale()) return@filter false
+                    app.name.contains(q, true) ||
+                        app.packageName.contains(q, true) ||
+                        app.summary.contains(q, true) ||
+                        app.authorName?.contains(q, true) == true ||
+                        app.categories.any { it.contains(q, true) }
+                }.sortedWith(
+                    compareByDescending<App> { it.name.startsWith(q, true) }
+                        .thenByDescending { it.name.contains(q, true) }
+                        .thenByDescending { !it.isStale() }
+                        .thenByDescending { it.featureGraphicUrl != null || it.screenshots.isNotEmpty() }
+                        .thenByDescending { it.lastUpdated },
+                )
+            }
+        }
+    }
+    val topCategories by produceState(emptyList<String>(), apps) {
+        value = withContext(Dispatchers.Default) {
+            apps.asSequence()
+                .flatMap { it.categories }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .take(8)
+                .map { it.key }
+        }
     }
     val activeTask = remember(tasks, apps) {
         val entry = tasks.entries.firstOrNull { (_, t) ->
@@ -1050,55 +1197,58 @@ private fun ExploreTab(
         appName to entry.value
     }
     var discoverSeed by rememberSaveable { mutableIntStateOf(kotlin.random.Random.nextInt()) }
-    val spotlights = remember(discoverSeed, apps) {
-        val pool = apps.filter {
-            !it.isStale() && it.featureGraphicUrl != null && it.summary.isNotEmpty()
-        }.sortedByDescending { it.lastUpdated }
-            .take(60)
-        if (pool.isNotEmpty()) {
-            pool.shuffled(kotlin.random.Random(discoverSeed)).take(5)
-        } else {
-            apps.filter { !it.isStale() && it.iconUrl != null }.take(1)
+    data class ExploreSections(
+        val spotlights: List<App> = emptyList(),
+        val freshPicks: List<App> = emptyList(),
+        val newlyAdded: List<App> = emptyList(),
+        val popular: List<App> = emptyList(),
+        val popularGames: List<App> = emptyList(),
+    )
+    val sections by produceState(ExploreSections(), discoverSeed, apps) {
+        value = withContext(Dispatchers.Default) {
+            val pool = apps.filter {
+                !it.isStale() && it.featureGraphicUrl != null && it.summary.isNotEmpty()
+            }
+            val spotlights = if (pool.isNotEmpty()) {
+                pool.shuffled(kotlin.random.Random(discoverSeed)).take(5)
+            } else {
+                apps.filter { !it.isStale() && it.iconUrl != null }.take(1)
+            }
+            val spotlightPkgs = spotlights.mapTo(HashSet()) { it.packageName }
+            val freshPicks = apps.filter {
+                it.packageName !in spotlightPkgs &&
+                    !it.isStale() &&
+                    it.iconUrl != null
+            }.shuffled(kotlin.random.Random(discoverSeed)).take(21)
+            val freshPkgs = freshPicks.mapTo(HashSet()) { it.packageName }
+            val newlyAdded = apps.filter {
+                it.packageName !in spotlightPkgs &&
+                    it.packageName !in freshPkgs &&
+                    it.added > 0L &&
+                    it.summary.isNotEmpty() &&
+                    it.iconUrl != null
+            }.sortedWith(
+                compareByDescending<App> { it.added }
+                    .thenByDescending { it.lastUpdated }
+                    .thenByDescending { it.featureGraphicUrl != null },
+            ).take(30)
+            val byPkg = apps.associateBy { it.packageName }
+            val popular = essentialPackages.mapNotNull { byPkg[it] }.filter { !it.isStale() }
+            val popularGames = popularGamePackages.mapNotNull { byPkg[it] }.filter { !it.isStale() }
+            ExploreSections(spotlights, freshPicks, newlyAdded, popular, popularGames)
         }
     }
-    val spotlightPkgs = remember(spotlights) { spotlights.mapTo(HashSet()) { it.packageName } }
-    val freshPicks = remember(discoverSeed, spotlightPkgs, apps) {
-        apps.filter {
-            it.packageName !in spotlightPkgs &&
-                !it.isStale() &&
-                it.summary.isNotEmpty() &&
-                it.iconUrl != null &&
-                (it.featureGraphicUrl != null || it.screenshots.isNotEmpty())
-        }.sortedByDescending { it.lastUpdated }
-            .take(60)
-            .shuffled(kotlin.random.Random(discoverSeed))
-            .take(8)
-    }
-    val freshPkgs = remember(freshPicks) { freshPicks.mapTo(HashSet()) { it.packageName } }
-    val newlyAdded = remember(apps, spotlightPkgs, freshPkgs) {
-        apps.filter {
-            it.packageName !in spotlightPkgs &&
-                it.packageName !in freshPkgs &&
-                it.added > 0L &&
-                it.summary.isNotEmpty() &&
-                it.iconUrl != null
-        }.sortedWith(
-            compareByDescending<App> { it.added }
-                .thenByDescending { it.lastUpdated }
-                .thenByDescending { it.featureGraphicUrl != null },
-        ).take(15)
-    }
-    val popular = remember(apps) {
-        val byPkg = apps.associateBy { it.packageName }
-        essentialPackages.mapNotNull { byPkg[it] }.filter { !it.isStale() }
-    }
-    val popularGames = remember(apps) {
-        val byPkg = apps.associateBy { it.packageName }
-        popularGamePackages.mapNotNull { byPkg[it] }.filter { !it.isStale() }
-    }
+    val spotlights = sections.spotlights
+    val freshPicks = sections.freshPicks
+    val newlyAdded = sections.newlyAdded
+    val popular = sections.popular
+    val popularGames = sections.popularGames
     val activeListState = if (searching) searchState else listState
     LaunchedEffect(activeListState.isScrollInProgress) {
         if (activeListState.isScrollInProgress) focusManager.clearFocus()
+    }
+    LaunchedEffect(debouncedQuery, searchInstalledOnly, searchActiveOnly) {
+        if (debouncedQuery.isNotBlank()) searchState.scrollToItem(0)
     }
     val showScrollTop by remember(activeListState) {
         derivedStateOf { activeListState.firstVisibleItemIndex > 4 }
@@ -1110,7 +1260,7 @@ private fun ExploreTab(
             onValueChange = onQuery,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(horizontal = horizontalMargin, vertical = 8.dp)
                 .onFocusChanged { searchFocused = it.isFocused },
             placeholder = { Text("Search apps", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -1122,6 +1272,8 @@ private fun ExploreTab(
                 }
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
             shape = CircleShape,
             colors = TextFieldDefaults.colors(
                 focusedIndicatorColor = Color.Transparent,
@@ -1133,22 +1285,22 @@ private fun ExploreTab(
         )
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.fillMaxSize().widthIn(max = 960.dp)) {
             searchBar()
             if (searching) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 6.dp),
+                        .padding(horizontal = horizontalMargin)
+                        .padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         "${results.size} result${if (results.size == 1) "" else "s"}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false,
@@ -1166,19 +1318,36 @@ private fun ExploreTab(
                     )
                 }
                 if (results.isEmpty()) {
-                    ExpressiveEmptyState(
-                        icon = Icons.Default.Search,
-                        title = "No apps match \"${query.trim()}\"",
-                        body = "Try a different name, author, category, or package ID.",
-                    )
+                    val hasFilters = searchInstalledOnly || searchActiveOnly
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ExpressiveEmptyState(
+                            icon = Icons.Default.Search,
+                            title = "No apps match \"${query.trim()}\"",
+                            body = if (hasFilters) {
+                                "No matches with the active filters."
+                            } else {
+                                "Try a different name, author, category, or package ID."
+                            },
+                        )
+                        if (hasFilters) {
+                            TextButton(
+                                onClick = {
+                                    searchInstalledOnly = false
+                                    searchActiveOnly = false
+                                },
+                            ) {
+                                Text("Clear filters")
+                            }
+                        }
+                    }
                 } else {
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         state = searchState,
                         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                        contentPadding = PaddingValues(start = horizontalMargin, end = horizontalMargin, top = 4.dp, bottom = 32.dp),
                     ) {
-                        itemsIndexed(results, key = { _, it -> it.packageName }) { index, app ->
+                        itemsIndexed(results, key = { _, it -> it.packageName }, contentType = { _, _ -> "app_row" }) { index, app ->
                             AppRow(
                                 app = app,
                                 index = index,
@@ -1186,6 +1355,7 @@ private fun ExploreTab(
                                 installedCode = installed[app.packageName],
                                 hasUpdate = app.packageName in updatePkgs,
                                 task = tasks[app.packageName],
+                                cachedApkNames = cachedApkNames,
                                 modifier = Modifier.reveal(index),
                             ) {
                                 focusManager.clearFocus()
@@ -1218,12 +1388,12 @@ private fun ExploreTab(
                         contentPadding = PaddingValues(top = 0.dp, bottom = 32.dp),
                     ) {
                         if (searchFocused && recentSearches.isNotEmpty()) {
-                            item(key = "recent_searches") {
+                            item(key = "recent_searches", contentType = "chip_row") {
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    contentPadding = PaddingValues(horizontal = horizontalMargin),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(bottom = 6.dp),
+                                    modifier = Modifier.padding(bottom = 8.dp),
                                 ) {
                                     items(recentSearches, key = { "recent:$it" }) { term ->
                                         AssistChip(
@@ -1240,11 +1410,11 @@ private fun ExploreTab(
                             }
                         }
                         if (topCategories.isNotEmpty()) {
-                            item(key = "quick_categories") {
+                            item(key = "quick_categories", contentType = "chip_row") {
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    contentPadding = PaddingValues(horizontal = horizontalMargin),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(bottom = 6.dp),
+                                    modifier = Modifier.padding(bottom = 8.dp),
                                 ) {
                                     items(topCategories, key = { "qcat:$it" }) { category ->
                                         AssistChip(
@@ -1256,7 +1426,7 @@ private fun ExploreTab(
                             }
                         }
                         if (activeTask != null || updates.isNotEmpty()) {
-                            item(key = "status_banner") {
+                            item(key = "status_banner", contentType = "banner") {
                                 Surface(
                                     onClick = onOpenApps,
                                     shape = RoundedCornerShape(20.dp),
@@ -1267,7 +1437,7 @@ private fun ExploreTab(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                        .padding(horizontal = horizontalMargin, vertical = 8.dp),
                                 ) {
                                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                         Row(
@@ -1291,14 +1461,14 @@ private fun ExploreTab(
                                                     if (t is PackageTask.Downloading && t.progress != null) {
                                                         Text(
                                                             "${(t.progress * 100).toInt()}%",
-                                                            style = MaterialTheme.typography.labelSmall,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                         )
                                                     }
                                                 } else {
                                                     Text(
                                                         if (updates.size == 1) "1 update available" else "${updates.size} updates available",
-                                                        style = MaterialTheme.typography.titleSmallEmphasized,
+                                                        style = MaterialTheme.typography.titleSmallEmphasized.copy(fontFeatureSettings = "tnum"),
                                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                     )
                                                     Text(
@@ -1312,7 +1482,7 @@ private fun ExploreTab(
                                             }
                                             Text(
                                                 "View",
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = MaterialTheme.typography.labelLargeEmphasized,
                                                 color = if (activeTask != null) {
                                                     MaterialTheme.colorScheme.onSecondaryContainer
                                                 } else {
@@ -1325,9 +1495,9 @@ private fun ExploreTab(
                                         if (dl != null) {
                                             Spacer(Modifier.height(8.dp))
                                             if (dl.progress == null) {
-                                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                                             } else {
-                                                LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                                                LinearWavyProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
                                             }
                                         }
                                     }
@@ -1335,7 +1505,7 @@ private fun ExploreTab(
                             }
                         }
                         if (spotlights.isNotEmpty()) {
-                            item(key = "spotlight_carousel") {
+                            item(key = "spotlight_carousel", contentType = "carousel") {
                                 val pagerState = rememberPagerState(pageCount = { spotlights.size })
                                 Column(Modifier.fillMaxWidth()) {
                                     HorizontalPager(
@@ -1343,25 +1513,36 @@ private fun ExploreTab(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) { page ->
                                         val app = spotlights[page]
-                                        FeatureSpotlight(app, onOpen = { onOpen(app) }, modifier = Modifier.reveal(0))
+                                        FeatureSpotlight(
+                                            app = app,
+                                            onOpen = { onOpen(app) },
+                                            modifier = Modifier.padding(horizontal = horizontalMargin, vertical = 8.dp).reveal(0),
+                                        )
                                     }
                                     if (spotlights.size > 1) {
                                         Row(
-                                            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             repeat(spotlights.size) { idx ->
                                                 val selected = pagerState.currentPage == idx
+                                                val dotWidth by animateDpAsState(
+                                                    targetValue = if (selected) 20.dp else 6.dp,
+                                                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                                                    label = "dotWidth",
+                                                )
+                                                val dotColor by animateColorAsState(
+                                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                                                    label = "dotColor",
+                                                )
                                                 Box(
                                                     Modifier
                                                         .height(6.dp)
-                                                        .width(if (selected) 18.dp else 6.dp)
+                                                        .width(dotWidth)
                                                         .clip(CircleShape)
-                                                        .background(
-                                                            if (selected) MaterialTheme.colorScheme.primary
-                                                            else MaterialTheme.colorScheme.outlineVariant,
-                                                        ),
+                                                        .background(dotColor),
                                                 )
                                             }
                                         }
@@ -1370,49 +1551,39 @@ private fun ExploreTab(
                             }
                         }
                         if (freshPicks.isNotEmpty()) {
-                            item(key = "fresh_header") {
-                                ExpressiveSectionTitle("Fresh picks", subtitle = "Recently active open-source apps")
+                            item(key = "fresh_header", contentType = "header") {
+                                ExpressiveSectionTitle(
+                                    "Explore",
+                                    subtitle = "Random picks from the catalog",
+                                    horizontalPadding = horizontalMargin,
+                                )
                             }
-                            item(key = "fresh_row") {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    itemsIndexed(freshPicks, key = { _, it -> "fresh:${it.packageName}" }) { idx, app ->
-                                        FreshPickCard(
-                                            app = app,
-                                            onOpen = { onOpen(app) },
-                                            modifier = Modifier.reveal(idx),
-                                        )
-                                    }
-                                }
+                            item(key = "fresh_row", contentType = "cluster_row") {
+                                CompactAppClusterRow(freshPicks, "fresh", horizontalMargin, onOpen)
                             }
                         }
                         if (newlyAdded.isNotEmpty()) {
-                            item(key = "new_header") {
-                                ExpressiveSectionTitle("Newly added", subtitle = "Latest additions to the catalog")
+                            item(key = "new_header", contentType = "header") {
+                                ExpressiveSectionTitle(
+                                    "Newly added",
+                                    subtitle = "Latest additions to the catalog",
+                                    horizontalPadding = horizontalMargin,
+                                )
                             }
-                            item(key = "new_row") {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    itemsIndexed(newlyAdded, key = { _, it -> "new:${it.packageName}" }) { idx, app ->
-                                        FreshPickCard(
-                                            app = app,
-                                            onOpen = { onOpen(app) },
-                                            modifier = Modifier.reveal(idx),
-                                        )
-                                    }
-                                }
+                            item(key = "new_row", contentType = "cluster_row") {
+                                CompactAppClusterRow(newlyAdded, "new", horizontalMargin, onOpen)
                             }
                         }
                         if (popular.isNotEmpty()) {
-                            item(key = "popular_header") {
-                                ExpressiveSectionTitle("Popular picks", subtitle = "Trusted open-source essentials")
+                            item(key = "popular_header", contentType = "header") {
+                                ExpressiveSectionTitle(
+                                    "Popular picks",
+                                    subtitle = "Trusted open-source essentials",
+                                    horizontalPadding = horizontalMargin,
+                                )
                             }
-                            itemsIndexed(popular, key = { _, it -> "popular:${it.packageName}" }) { index, app ->
-                                Box(Modifier.padding(horizontal = 16.dp, vertical = 1.dp)) {
+                            itemsIndexed(popular, key = { _, it -> "popular:${it.packageName}" }, contentType = { _, _ -> "app_row" }) { index, app ->
+                                Box(Modifier.padding(horizontal = horizontalMargin, vertical = 1.dp)) {
                                     AppRow(
                                         app = app,
                                         index = index,
@@ -1420,21 +1591,23 @@ private fun ExploreTab(
                                         installedCode = installed[app.packageName],
                                         hasUpdate = app.packageName in updatePkgs,
                                         task = tasks[app.packageName],
+                                        cachedApkNames = cachedApkNames,
                                         modifier = Modifier.reveal(index),
                                     ) { onOpen(app) }
                                 }
                             }
                         }
                         if (popularGames.isNotEmpty()) {
-                            item(key = "popular_games_header") {
+                            item(key = "popular_games_header", contentType = "header") {
                                 ExpressiveSectionTitle(
                                     "Popular games",
                                     subtitle = "Open-source games & emulators",
+                                    horizontalPadding = horizontalMargin,
                                     onMore = { onOpenCategory("Games") },
                                 )
                             }
-                            itemsIndexed(popularGames, key = { _, it -> "popgame:${it.packageName}" }) { index, app ->
-                                Box(Modifier.padding(horizontal = 16.dp, vertical = 1.dp)) {
+                            itemsIndexed(popularGames, key = { _, it -> "popgame:${it.packageName}" }, contentType = { _, _ -> "app_row" }) { index, app ->
+                                Box(Modifier.padding(horizontal = horizontalMargin, vertical = 1.dp)) {
                                     AppRow(
                                         app = app,
                                         index = index,
@@ -1442,6 +1615,7 @@ private fun ExploreTab(
                                         installedCode = installed[app.packageName],
                                         hasUpdate = app.packageName in updatePkgs,
                                         task = tasks[app.packageName],
+                                        cachedApkNames = cachedApkNames,
                                         modifier = Modifier.reveal(index),
                                     ) { onOpen(app) }
                                 }
@@ -1455,15 +1629,17 @@ private fun ExploreTab(
             visible = showScrollTop,
             enter = scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
             exit = scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(horizontalMargin),
         ) {
-            SmallFloatingActionButton(
+            FloatingActionButton(
                 onClick = {
                     scope.launch {
                         if (activeListState.firstVisibleItemIndex > 15) activeListState.scrollToItem(5)
                         activeListState.animateScrollToItem(0)
                     }
                 },
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
                 Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Scroll to top")
             }
@@ -1471,52 +1647,267 @@ private fun ExploreTab(
     }
 }
 
+private fun categoryIcon(name: String) = when (name) {
+    "Tools" -> Icons.Filled.Build
+    "Internet" -> Icons.Filled.Search
+    "Productivity" -> Icons.Filled.CheckCircle
+    "Media" -> Icons.Filled.PlayArrow
+    "Games" -> Icons.Filled.Star
+    "Security" -> Icons.Filled.Lock
+    "Customization" -> Icons.Filled.Edit
+    "Development" -> Icons.Filled.Settings
+    "Health" -> Icons.Filled.Favorite
+    "Navigation" -> Icons.Filled.Place
+    else -> Icons.Filled.Info
+}
+
 @Composable
-private fun CategoriesTab(apps: List<App>, onOpenCategory: (String) -> Unit) {
-    val categories = remember(apps) {
-        apps.asSequence()
-            .flatMap { it.categories }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key to it.value }
+private fun CategoriesTab(
+    apps: List<App>,
+    horizontalMargin: Dp = 16.dp,
+    onOpenCategory: (String) -> Unit,
+) {
+    val categories by produceState(emptyList<Triple<String, Int, List<String>>>(), apps) {
+        value = withContext(Dispatchers.Default) {
+            val counts = LinkedHashMap<String, Int>()
+            val previews = LinkedHashMap<String, MutableList<String>>()
+            for (app in apps) {
+                for (cat in app.categories) {
+                    counts[cat] = (counts[cat] ?: 0) + 1
+                    val list = previews.getOrPut(cat) { ArrayList(3) }
+                    val icon = app.iconUrl
+                    if (list.size < 3 && icon != null && icon !in list) {
+                        list.add(icon)
+                    }
+                }
+            }
+            counts.entries
+                .sortedByDescending { it.value }
+                .map { Triple(it.key, it.value, previews[it.key].orEmpty()) }
+        }
     }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    if (categories.isEmpty()) return
+    val hero = categories.first()
+    val rest = categories.drop(1)
+    val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val columns = if (maxWidth >= 840.dp) 3 else 2
+        val rows = remember(rest, columns) { rest.chunked(columns) }
+        LazyColumn(
+            Modifier.fillMaxSize().widthIn(max = 960.dp),
+            contentPadding = PaddingValues(horizontal = horizontalMargin, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "cat_hero", contentType = "cat_hero") {
+                CategoryHeroCard(
+                    name = hero.first,
+                    count = hero.second,
+                    previews = hero.third,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenCategory(hero.first)
+                    },
+                    modifier = Modifier.reveal(0),
+                )
+            }
+            itemsIndexed(rows, key = { idx, _ -> "cat_row_$idx" }, contentType = { _, _ -> "cat_row" }) { rowIdx, row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    row.forEachIndexed { colIdx, (name, count, previews) ->
+                        val flatIdx = rowIdx * columns + colIdx
+                        val (bg, fg) = when (flatIdx) {
+                            0 -> cs.secondaryContainer to cs.onSecondaryContainer
+                            1 -> cs.tertiaryContainer to cs.onTertiaryContainer
+                            else -> cs.surfaceContainerHigh to cs.onSurface
+                        }
+                        CategoryGridCard(
+                            name = name,
+                            count = count,
+                            previews = previews,
+                            containerColor = bg,
+                            contentColor = fg,
+                            isTonalHighlight = flatIdx < 2,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenCategory(name)
+                            },
+                            modifier = Modifier.weight(1f).reveal((flatIdx + 1).coerceAtMost(8)),
+                        )
+                    }
+                    repeat(columns - row.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryHeroCard(
+    name: String,
+    count: Int,
+    previews: List<String>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) 16.dp else 32.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "catHeroCorner",
+    )
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(corner),
+        color = cs.primaryContainer,
+        modifier = modifier.fillMaxWidth().expressivePress(interactionSource),
     ) {
-        itemsIndexed(categories.chunked(2), key = { idx, _ -> "cat_row_$idx" }) { rowIdx, pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                pair.forEach { (name, count) ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    Surface(
-                        onClick = { onOpenCategory(name) },
-                        interactionSource = interactionSource,
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.weight(1f).expressivePress(interactionSource).reveal(rowIdx),
-                    ) {
-                        Column(Modifier.padding(18.dp)) {
-                            Text(
-                                name,
-                                style = MaterialTheme.typography.titleMediumEmphasized,
-                                minLines = 2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "$count apps",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Column(Modifier.padding(20.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.primary),
+                ) {
+                    Icon(
+                        categoryIcon(name),
+                        contentDescription = null,
+                        tint = cs.onPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                if (previews.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        previews.forEach { url ->
+                            RemoteImage(
+                                url,
+                                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)),
+                                maxPx = 160,
                             )
                         }
                     }
                 }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.headlineMediumEmphasized,
+                    color = cs.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(12.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = cs.primary,
+                ) {
+                    Text(
+                        "$count apps",
+                        style = MaterialTheme.typography.labelLargeEmphasized.copy(fontFeatureSettings = "tnum"),
+                        color = cs.onPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryGridCard(
+    name: String,
+    count: Int,
+    previews: List<String>,
+    containerColor: Color,
+    contentColor: Color,
+    isTonalHighlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) 16.dp else 28.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "catGridCorner",
+    )
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(corner),
+        color = containerColor,
+        modifier = modifier.expressivePress(interactionSource),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isTonalHighlight) contentColor.copy(alpha = 0.14f)
+                            else cs.surfaceContainerHighest,
+                        ),
+                ) {
+                    Icon(
+                        categoryIcon(name),
+                        contentDescription = null,
+                        tint = if (isTonalHighlight) contentColor else cs.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (previews.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        previews.take(2).forEach { url ->
+                            RemoteImage(
+                                url,
+                                Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)),
+                                maxPx = 96,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                name,
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "$count apps",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = if (isTonalHighlight) contentColor.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1532,9 +1923,9 @@ private fun FeatureSpotlight(app: App, onOpen: () -> Unit, modifier: Modifier = 
             onOpen()
         },
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(32.dp),
         color = cs.surfaceContainerHigh,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).height(208.dp).expressivePress(interactionSource),
+        modifier = modifier.fillMaxWidth().height(208.dp).expressivePress(interactionSource),
     ) {
         Box(Modifier.fillMaxSize()) {
             RemoteImage(
@@ -1554,20 +1945,20 @@ private fun FeatureSpotlight(app: App, onOpen: () -> Unit, modifier: Modifier = 
             Surface(
                 shape = CircleShape,
                 color = cs.primaryContainer.copy(alpha = 0.92f),
-                modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
             ) {
                 Text(
                     "Featured",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMediumEmphasized,
                     color = cs.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
             Row(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RemoteImage(app.iconUrl, Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)), maxPx = 160)
+                RemoteImage(app.iconUrl, Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)), maxPx = 160)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -1591,74 +1982,80 @@ private fun FeatureSpotlight(app: App, onOpen: () -> Unit, modifier: Modifier = 
 }
 
 @Composable
-private fun FreshPickCard(
+private fun CompactAppClusterRow(
+    apps: List<App>,
+    keyPrefix: String,
+    horizontalMargin: Dp = 16.dp,
+    onOpen: (App) -> Unit,
+) {
+    val columns = remember(apps) { apps.chunked(3) }
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = horizontalMargin),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        itemsIndexed(
+            columns,
+            key = { idx, col -> "$keyPrefix:${col.firstOrNull()?.packageName ?: idx}" },
+        ) { colIdx, col ->
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.width(292.dp).reveal(colIdx),
+            ) {
+                col.forEach { app ->
+                    CompactAppClusterItem(app = app, onOpen = { onOpen(app) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactAppClusterItem(
     app: App,
     onOpen: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val haptic = LocalHapticFeedback.current
-    val cs = MaterialTheme.colorScheme
-    val (auraBg, _) = iconTonalPair(app.iconUrl, cs.primaryContainer, cs.onPrimaryContainer)
-    val bannerUrl = app.featureGraphicUrl ?: app.screenshots.firstOrNull()
     Surface(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onOpen()
         },
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(24.dp),
-        color = cs.surfaceContainer,
-        modifier = modifier.width(204.dp).expressivePress(interactionSource),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .expressivePress(interactionSource),
     ) {
-        Column {
-            Box(Modifier.fillMaxWidth().height(104.dp).background(auraBg)) {
-                if (bannerUrl != null) {
-                    RemoteImage(bannerUrl, Modifier.fillMaxSize(), maxPx = 480)
-                }
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.55f),
-                        ),
-                    ),
-                )
-                RemoteImage(
-                    app.iconUrl,
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(12.dp)
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    maxPx = 144,
-                )
-            }
-            Column(Modifier.padding(14.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(10.dp),
+        ) {
+            RemoteImage(
+                app.iconUrl,
+                Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)),
+                maxPx = 160,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
                     app.name,
-                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                app.categories.firstOrNull()?.let { cat ->
+                if (app.categories.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        cat,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.primary,
+                        app.categories.joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    app.summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -1703,7 +2100,7 @@ private fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
             onClick()
         },
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.width(236.dp).expressivePress(interactionSource),
     ) {
@@ -1712,7 +2109,7 @@ private fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RemoteImage(app.iconUrl, Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)), maxPx = 160)
+                RemoteImage(app.iconUrl, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)), maxPx = 160)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -1774,6 +2171,7 @@ private fun CategoryScreen(
     apps: List<App>,
     installed: Map<String, Int>,
     tasks: Map<String, PackageTask>,
+    cachedApkNames: Set<String>,
     listState: LazyListState,
     onBack: () -> Unit,
     onOpen: (App) -> Unit,
@@ -1787,19 +2185,19 @@ private fun CategoryScreen(
             CategorySort.INSTALLED -> apps.filter { it.packageName in installed }.sortedBy { it.name.lowercase() }
         }
     }
+    val installedCount = remember(apps, installed) { apps.count { it.packageName in installed } }
+    val scrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 120 }
+    }
     val showScrollTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 4 } }
+    val cs = MaterialTheme.colorScheme
     Scaffold(
         topBar = {
             HumeTopBar(
                 onBack = onBack,
                 title = {
-                    Column {
+                    AnimatedVisibility(scrolled, enter = fadeIn(), exit = fadeOut()) {
                         Text(category, style = MaterialTheme.typography.titleLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${shown.size} apps",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 },
             )
@@ -1810,54 +2208,103 @@ private fun CategoryScreen(
                 enter = scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
                 exit = scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
             ) {
-                SmallFloatingActionButton(
+                FloatingActionButton(
                     onClick = {
                         scope.launch {
                             if (listState.firstVisibleItemIndex > 15) listState.scrollToItem(5)
                             listState.animateScrollToItem(0)
                         }
                     },
+                    containerColor = cs.primaryContainer,
+                    contentColor = cs.onPrimaryContainer,
                 ) {
                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Scroll to top")
                 }
             }
         },
     ) { inner ->
-        Column(Modifier.fillMaxSize().padding(inner)) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        BoxWithConstraints(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
+            val horizontalMargin = if (maxWidth >= 600.dp) 24.dp else 16.dp
+            LazyColumn(
+                Modifier.fillMaxSize().widthIn(max = 960.dp),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                contentPadding = PaddingValues(start = horizontalMargin, end = horizontalMargin, top = 8.dp, bottom = 32.dp),
             ) {
-                items(CategorySort.entries, key = { it.name }) { option ->
-                    FilterChip(
-                        selected = sort == option,
-                        onClick = {
-                            sort = option
-                            scope.launch { listState.scrollToItem(0) }
-                        },
-                        label = { Text(option.label, maxLines = 1, softWrap = false) },
-                    )
+                item(key = "cat_detail_header", contentType = "cat_header") {
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cs.primaryContainer),
+                            ) {
+                                Icon(
+                                    categoryIcon(category),
+                                    contentDescription = null,
+                                    tint = cs.onPrimaryContainer,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    category,
+                                    style = MaterialTheme.typography.headlineMediumEmphasized,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (installedCount > 0) "${shown.size} apps · $installedCount installed" else "${shown.size} apps",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
-            }
-            if (shown.isEmpty()) {
-                ExpressiveEmptyState(
-                    icon = Icons.Default.Search,
-                    title = "No installed apps in $category",
-                )
-            } else {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = listState,
-                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
-                ) {
-                    itemsIndexed(shown, key = { _, it -> it.packageName }) { index, app ->
+                item(key = "cat_sort_chips", contentType = "chip_row") {
+                    LazyRow(
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(CategorySort.entries, key = { it.name }) { option ->
+                            FilterChip(
+                                selected = sort == option,
+                                onClick = {
+                                    sort = option
+                                    scope.launch { listState.scrollToItem(0) }
+                                },
+                                label = { Text(option.label, maxLines = 1, softWrap = false) },
+                            )
+                        }
+                    }
+                }
+                if (shown.isEmpty()) {
+                    item(key = "cat_empty", contentType = "empty") {
+                        ExpressiveEmptyState(
+                            icon = Icons.Default.Search,
+                            title = "No installed apps in $category",
+                        )
+                    }
+                } else {
+                    itemsIndexed(shown, key = { _, it -> it.packageName }, contentType = { _, _ -> "app_row" }) { index, app ->
                         AppRow(
                             app = app,
                             index = index,
                             count = shown.size,
                             installedCode = installed[app.packageName],
                             task = tasks[app.packageName],
+                            cachedApkNames = cachedApkNames,
                             modifier = Modifier.reveal(index),
                         ) { onOpen(app) }
                     }
@@ -1875,17 +2322,18 @@ private fun AppRow(
     installedCode: Int? = null,
     hasUpdate: Boolean = false,
     task: PackageTask? = null,
+    cachedApkNames: Set<String> = emptySet(),
+    showTrailingStatus: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val resolved = remember(app.sourceCode, app.packageName) { SourceResolver.cached(app.sourceCode, app.packageName)?.latest }
     val stale = remember(app.lastUpdated) { app.isStale() }
-    val isCached = remember(app.packageName, resolved, task) {
+    val isCached = remember(app.packageName, resolved, task, cachedApkNames) {
         resolved != null && (task is PackageTask.Downloaded ||
-            ApkInstaller.cachedApk(context.cacheDir, app.packageName, resolved.versionCode, resolved.size, resolved.versionName) != null)
+            ApkInstaller.apkFileName(app.packageName, resolved.versionCode, resolved.versionName) in cachedApkNames)
     }
     val shapes = ListItemDefaults.segmentedShapes(index, count)
     val statusLine = when {
@@ -1905,15 +2353,19 @@ private fun AppRow(
         modifier = modifier.expressivePress(interactionSource),
         colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         leadingContent = {
-            RemoteImage(app.iconUrl, Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)), maxPx = 160)
+            RemoteImage(app.iconUrl, Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)), maxPx = 160)
         },
-        trailingContent = {
-            AppRowTrailingStatus(
-                installedCode = installedCode,
-                hasUpdate = hasUpdate,
-                task = task,
-                isCached = isCached,
-            )
+        trailingContent = if (showTrailingStatus) {
+            {
+                AppRowTrailingStatus(
+                    installedCode = installedCode,
+                    hasUpdate = hasUpdate,
+                    task = task,
+                    isCached = isCached,
+                )
+            }
+        } else {
+            null
         },
         overlineContent = app.categories.firstOrNull()?.let { cat ->
             {
@@ -1977,8 +2429,11 @@ private fun AppRow(
 
 @Composable
 private fun RemoteImage(url: String?, modifier: Modifier, maxPx: Int = 512) {
-    val bitmap by produceState<ImageBitmap?>(null, url, maxPx) {
-        value = url?.let { runCatching { ImageCache.load(it, maxPx) }.getOrNull() }?.asImageBitmap()
+    val initial = remember(url, maxPx) { ImageCache.peek(url, maxPx)?.asImageBitmap() }
+    val bitmap by produceState<ImageBitmap?>(initial, url, maxPx) {
+        if (value == null && url != null) {
+            value = runCatching { ImageCache.load(url, maxPx) }.getOrNull()?.asImageBitmap()
+        }
     }
     Crossfade(targetState = bitmap, animationSpec = tween(220), label = "img") { bmp ->
         if (bmp != null) {
@@ -1991,8 +2446,11 @@ private fun RemoteImage(url: String?, modifier: Modifier, maxPx: Int = 512) {
 
 @Composable
 private fun ScreenshotImage(url: String, onClick: () -> Unit) {
-    val bitmap by produceState<ImageBitmap?>(null, url) {
-        value = runCatching { ImageCache.load(url, 540) }.getOrNull()?.asImageBitmap()
+    val initial = remember(url) { ImageCache.peek(url, 540)?.asImageBitmap() }
+    val bitmap by produceState<ImageBitmap?>(initial, url) {
+        if (value == null) {
+            value = runCatching { ImageCache.load(url, 540) }.getOrNull()?.asImageBitmap()
+        }
     }
     val bmp = bitmap
     if (bmp == null) {
@@ -2041,8 +2499,11 @@ private fun ScreenshotViewer(urls: List<String>, start: Int, onClose: () -> Unit
 
 @Composable
 private fun ZoomableScreenshot(url: String) {
-    val bitmap by produceState<ImageBitmap?>(null, url) {
-        value = runCatching { ImageCache.load(url, 1080) }.getOrNull()?.asImageBitmap()
+    val initial = remember(url) { ImageCache.peek(url, 1080)?.asImageBitmap() }
+    val bitmap by produceState<ImageBitmap?>(initial, url) {
+        if (value == null) {
+            value = runCatching { ImageCache.load(url, 1080) }.getOrNull()?.asImageBitmap()
+        }
     }
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -2307,7 +2768,19 @@ private fun AppScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     when {
                         installedCode != null && !updating -> {
-                            ApkInstaller.launchIntent(context, app.packageName)?.let(context::startActivity)
+                            val launch = ApkInstaller.launchIntent(context, app.packageName)
+                            if (launch != null) {
+                                runCatching { context.startActivity(launch) }
+                            } else {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${app.packageName}"),
+                                        ),
+                                    )
+                                }
+                            }
                         }
                         compatible == null -> Unit
                         !ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) && !ApkInstaller.canInstall(context) -> {
@@ -2342,9 +2815,9 @@ private fun AppScreen(
             )
         },
     ) { inner ->
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(scrollState).padding(bottom = inner.calculateBottomPadding() + 24.dp),
+            Modifier.fillMaxSize().widthIn(max = 960.dp).verticalScroll(scrollState).padding(bottom = inner.calculateBottomPadding() + 24.dp),
         ) {
             if (app.featureGraphicUrl != null) {
                 FeatureHeader(app)
@@ -3761,7 +4234,7 @@ private fun AppBottomBar(
                                     Spacer(Modifier.width(12.dp))
                                     Text(
                                         "${(p * 100).toInt()}%",
-                                        style = MaterialTheme.typography.titleMediumEmphasized,
+                                        style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFeatureSettings = "tnum"),
                                     )
                                 }
                             }
@@ -3818,12 +4291,11 @@ private fun AppBottomBar(
                         }
                         Button(
                             onClick = onAction,
-                            enabled = launchIntent != null,
                             shapes = btnShapes,
                             modifier = Modifier.weight(1f).then(btnMod),
                         ) {
                             Text(
-                                if (launchIntent != null) "Open" else "Installed",
+                                if (launchIntent != null) "Open" else "App info",
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
@@ -3954,7 +4426,7 @@ private fun FeatureHeader(app: App) {
 private fun SectionHeader(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.titleSmallEmphasized,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 10.dp),
     )
@@ -4097,7 +4569,9 @@ private fun AppsTab(
     installedNames: Map<String, String>,
     ignoredCount: Int,
     tasks: Map<String, PackageTask>,
+    cachedApkNames: Set<String>,
     isRefreshing: Boolean,
+    horizontalMargin: Dp = 16.dp,
     onOpen: (App) -> Unit,
     onSkipUpdate: (String, String) -> Unit,
     onClearIgnored: () -> Unit,
@@ -4164,13 +4638,14 @@ private fun AppsTab(
                 }
             }
         } else {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    Modifier.fillMaxSize().widthIn(max = 960.dp),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                    contentPadding = PaddingValues(start = horizontalMargin, end = horizontalMargin, top = 8.dp, bottom = 32.dp),
+                ) {
                 if (updates.isEmpty()) {
-                    item(key = "up_to_date_banner") {
+                    item(key = "up_to_date_banner", contentType = "banner") {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -4196,11 +4671,11 @@ private fun AppsTab(
                     }
                 } else {
                     if (installedApps.isNotEmpty()) {
-                        item(key = "updates_header") {
-                            ExpressiveSectionTitle("Available updates", subtitle = "${updates.size} ready")
+                        item(key = "updates_header", contentType = "header") {
+                            ExpressiveSectionTitle("Available updates", subtitle = "${updates.size} ready", horizontalPadding = 4.dp)
                         }
                     }
-                    itemsIndexed(updates, key = { _, it -> "upd:${it.first.packageName}" }) { index, (app, version) ->
+                    itemsIndexed(updates, key = { _, it -> "upd:${it.first.packageName}" }, contentType = { _, _ -> "update_row" }) { index, (app, version) ->
                         val task = tasks[app.packageName]
                         val cached = remember(app.packageName, version, task) {
                             (task as? PackageTask.Downloaded)?.file
@@ -4214,7 +4689,7 @@ private fun AppsTab(
                             modifier = Modifier.reveal(index).expressivePress(interactionSource),
                             colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                             leadingContent = {
-                                RemoteImage(app.iconUrl, Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)), maxPx = 160)
+                                RemoteImage(app.iconUrl, Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)), maxPx = 160)
                             },
                             trailingContent = {
                                 when (task) {
@@ -4225,7 +4700,7 @@ private fun AppsTab(
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
-                                            IconButton(onClick = { ApkInstaller.cancel(app.packageName) }) {
+                                            IconButton(onClick = { ApkInstaller.cancel(app.packageName) }, shapes = IconButtonDefaults.shapes()) {
                                                 Icon(Icons.Default.Close, contentDescription = "Cancel")
                                             }
                                         }
@@ -4234,10 +4709,10 @@ private fun AppsTab(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 task.progress?.let { "${(it * 100).toInt()}%" } ?: "…",
-                                                style = MaterialTheme.typography.labelMedium,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                                 color = MaterialTheme.colorScheme.primary,
                                             )
-                                            IconButton(onClick = { ApkInstaller.cancel(app.packageName) }) {
+                                            IconButton(onClick = { ApkInstaller.cancel(app.packageName) }, shapes = IconButtonDefaults.shapes()) {
                                                 Icon(Icons.Default.Close, contentDescription = "Cancel")
                                             }
                                         }
@@ -4282,6 +4757,7 @@ private fun AppsTab(
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         onSkipUpdate(app.packageName, version.versionName)
                                                     },
+                                                    shapes = IconButtonDefaults.shapes(),
                                                 ) {
                                                     Icon(Icons.Default.Close, contentDescription = "Skip this version")
                                                 }
@@ -4304,9 +4780,9 @@ private fun AppsTab(
                                         Spacer(Modifier.height(6.dp))
                                         val p = task.progress
                                         if (p == null) {
-                                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                                            LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                                         } else {
-                                            LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                                            LinearWavyProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
                                         }
                                     }
                                     if (task is PackageTask.Failed) {
@@ -4332,7 +4808,7 @@ private fun AppsTab(
                     }
                 }
                 if (ignoredCount > 0) {
-                    item(key = "ignored_footer") {
+                    item(key = "ignored_footer", contentType = "footer") {
                         Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                             TextButton(onClick = onClearIgnored) {
                                 Text("Show $ignoredCount skipped update${if (ignoredCount == 1) "" else "s"}")
@@ -4341,10 +4817,10 @@ private fun AppsTab(
                     }
                 }
                 if (installedApps.isNotEmpty()) {
-                    item(key = "installed_header") {
-                        ExpressiveSectionTitle("Installed", subtitle = "${installedApps.size} apps tracked")
+                    item(key = "installed_header", contentType = "header") {
+                        ExpressiveSectionTitle("Installed", subtitle = "${installedApps.size} apps tracked", horizontalPadding = 4.dp)
                     }
-                    itemsIndexed(installedApps, key = { _, it -> "inst:${it.packageName}" }) { index, app ->
+                    itemsIndexed(installedApps, key = { _, it -> "inst:${it.packageName}" }, contentType = { _, _ -> "installed_row" }) { index, app ->
                         val interactionSource = remember { MutableInteractionSource() }
                         val verName = installedNames[app.packageName].orEmpty()
                         val launchIntent = remember(app.packageName) {
@@ -4356,7 +4832,7 @@ private fun AppsTab(
                             modifier = Modifier.expressivePress(interactionSource),
                             colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                             leadingContent = {
-                                RemoteImage(app.iconUrl, Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)), maxPx = 160)
+                                RemoteImage(app.iconUrl, Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)), maxPx = 160)
                             },
                             trailingContent = {
                                 if (launchIntent != null) {
@@ -4389,10 +4865,10 @@ private fun AppsTab(
                     }
                 }
                 if (customRepos.isNotEmpty()) {
-                    item(key = "custom_repos_header") {
-                        ExpressiveSectionTitle("Custom repos", subtitle = "${customRepos.size} added")
+                    item(key = "custom_repos_header", contentType = "header") {
+                        ExpressiveSectionTitle("Custom repos", subtitle = "${customRepos.size} added", horizontalPadding = 4.dp)
                     }
-                    itemsIndexed(customRepos, key = { _, it -> "repo:${it.packageName}" }) { index, app ->
+                    itemsIndexed(customRepos, key = { _, it -> "repo:${it.packageName}" }, contentType = { _, _ -> "app_row" }) { index, app ->
                         AppRow(
                             app = app,
                             index = index,
@@ -4400,14 +4876,16 @@ private fun AppsTab(
                             installedCode = installed[app.packageName],
                             hasUpdate = app.packageName in updatePkgs,
                             task = tasks[app.packageName],
+                            cachedApkNames = cachedApkNames,
+                            showTrailingStatus = true,
                         ) { onOpen(app) }
                     }
                 }
                 if (savedApps.isNotEmpty()) {
-                    item(key = "saved_header") {
-                        ExpressiveSectionTitle("Saved", subtitle = "${savedApps.size} bookmarked")
+                    item(key = "saved_header", contentType = "header") {
+                        ExpressiveSectionTitle("Saved", subtitle = "${savedApps.size} bookmarked", horizontalPadding = 4.dp)
                     }
-                    itemsIndexed(savedApps, key = { _, it -> "saved:${it.packageName}" }) { index, app ->
+                    itemsIndexed(savedApps, key = { _, it -> "saved:${it.packageName}" }, contentType = { _, _ -> "app_row" }) { index, app ->
                         AppRow(
                             app = app,
                             index = index,
@@ -4415,9 +4893,12 @@ private fun AppsTab(
                             installedCode = installed[app.packageName],
                             hasUpdate = app.packageName in updatePkgs,
                             task = tasks[app.packageName],
+                            cachedApkNames = cachedApkNames,
+                            showTrailingStatus = true,
                         ) { onOpen(app) }
                     }
                 }
+            }
             }
         }
     }
@@ -4491,8 +4972,13 @@ private fun SettingsScreen(
             )
         }
     }
-    val imageBytes = remember(tick) { ImageCache.diskSize() }
-    val apkBytes = remember(tick) { ApkInstaller.cacheSize(cacheDir) }
+    val settingsScope = rememberCoroutineScope()
+    val imageBytes by produceState(0L, tick) {
+        value = withContext(Dispatchers.IO) { ImageCache.diskSize() }
+    }
+    val apkBytes by produceState(0L, tick) {
+        value = withContext(Dispatchers.IO) { ApkInstaller.cacheSize(cacheDir) }
+    }
     val modes = listOf(
         "system" to "System",
         "light" to "Light",
@@ -4508,9 +4994,10 @@ private fun SettingsScreen(
             )
         },
     ) { inner ->
-        Column(
-            Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState()).padding(bottom = 32.dp),
-        ) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.fillMaxSize().widthIn(max = 840.dp).verticalScroll(rememberScrollState()).padding(bottom = 32.dp),
+            ) {
             SectionHeader("Appearance")
             var themeMenuOpen by remember { mutableStateOf(false) }
             val currentModeLabel = modes.firstOrNull { it.first == themeMode }?.second ?: "System"
@@ -4540,7 +5027,7 @@ private fun SettingsScreen(
                     DropdownMenu(
                         expanded = themeMenuOpen,
                         onDismissRequest = { themeMenuOpen = false },
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                     ) {
                         modes.forEach { (key, label) ->
                             DropdownMenuItem(
@@ -4564,13 +5051,17 @@ private fun SettingsScreen(
             SectionHeader("Storage")
             InfoCard {
                 StorageRow("Image cache", imageBytes) {
-                    ImageCache.clear()
-                    tick++
+                    settingsScope.launch(Dispatchers.IO) {
+                        ImageCache.clear()
+                        withContext(Dispatchers.Main) { tick++ }
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 StorageRow("Downloaded APKs", apkBytes) {
-                    ApkInstaller.clearCache(cacheDir)
-                    tick++
+                    settingsScope.launch(Dispatchers.IO) {
+                        ApkInstaller.clearCache(cacheDir)
+                        withContext(Dispatchers.Main) { tick++ }
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Row(
@@ -4716,11 +5207,26 @@ private fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (installMethod == "shizuku" && shizukuAvailable && !shizukuGranted) {
-                        FilledTonalButton(
-                            onClick = { ApkInstaller.requestShizukuPermission() },
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Grant Shizuku permission") }
+                    if (installMethod == "shizuku" && !shizukuGranted) {
+                        var shizukuStatus by remember { mutableStateOf<String?>(null) }
+                        if (shizukuAvailable) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val sent = ApkInstaller.requestShizukuPermission()
+                                    shizukuAvailable = ApkInstaller.isShizukuAvailable()
+                                    shizukuGranted = ApkInstaller.isShizukuGranted()
+                                    shizukuStatus = if (!sent) "Shizuku is unavailable or outdated." else null
+                                },
+                                shapes = ButtonDefaults.shapes(),
+                            ) { Text("Grant Shizuku permission") }
+                        }
+                        shizukuStatus?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -4766,29 +5272,48 @@ private fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
+                    var tokenStatus by remember { mutableStateOf<String?>(null) }
                     OutlinedTextField(
                         value = tokenDraft,
-                        onValueChange = { tokenDraft = it },
+                        onValueChange = {
+                            tokenDraft = it
+                            tokenStatus = null
+                        },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
                         placeholder = { Text("ghp_…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (tokenDraft.isNotEmpty() || githubToken.isNotEmpty()) {
-                            TextButton(onClick = {
-                                tokenDraft = ""
-                                onGithubToken("")
-                            }) { Text("Clear") }
+                        Text(
+                            tokenStatus.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Row {
+                            if (tokenDraft.isNotEmpty() || githubToken.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    tokenDraft = ""
+                                    onGithubToken("")
+                                    tokenStatus = "Token cleared"
+                                }) { Text("Clear") }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    val trimmed = tokenDraft.trim()
+                                    tokenDraft = trimmed
+                                    onGithubToken(trimmed)
+                                    tokenStatus = if (trimmed.isEmpty()) "Token cleared" else "Token saved"
+                                },
+                                enabled = tokenDraft.trim() != githubToken,
+                                shapes = ButtonDefaults.shapes(),
+                            ) { Text("Save") }
                         }
-                        FilledTonalButton(
-                            onClick = { onGithubToken(tokenDraft.trim()) },
-                            enabled = tokenDraft.trim() != githubToken,
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Save") }
                     }
                 }
             }
@@ -4825,6 +5350,7 @@ private fun SettingsScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -4838,11 +5364,11 @@ private fun StorageRow(label: String, bytes: Long, onClear: () -> Unit) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(
                 if (bytes > 0) formatSize(bytes) else "Empty",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        TextButton(onClick = onClear, enabled = bytes > 0) { Text("Clear") }
+        TextButton(onClick = onClear, enabled = bytes > 0, shapes = ButtonDefaults.shapes()) { Text("Clear") }
     }
 }
 
@@ -4935,7 +5461,8 @@ private fun AddRepoDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Add repository") },
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("Add repository", style = MaterialTheme.typography.headlineSmallEmphasized) },
         text = {
             Column {
                 Text(
@@ -4964,6 +5491,7 @@ private fun AddRepoDialog(
         confirmButton = {
             Button(
                 enabled = !busy && urlInput.isNotBlank(),
+                shapes = ButtonDefaults.shapes(),
                 onClick = {
                     val trimmed = urlInput.trim()
                     val ref = SourceResolver.parseRepo(trimmed)
@@ -5017,7 +5545,7 @@ private fun AddRepoDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !busy, onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
         },
     )
 }
