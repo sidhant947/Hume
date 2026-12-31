@@ -218,6 +218,7 @@ import com.sidhant.hume.data.ApkInstaller
 import com.sidhant.hume.data.ApkInspector
 import com.sidhant.hume.data.ApkReport
 import com.sidhant.hume.data.App
+import com.sidhant.hume.data.AppRatingSummary
 import com.sidhant.hume.data.AppVersion
 import com.sidhant.hume.data.HumeBackupData
 import com.sidhant.hume.data.HumePrefs
@@ -227,7 +228,9 @@ import com.sidhant.hume.data.PackageTask
 import com.sidhant.hume.data.SourceResolver
 import com.sidhant.hume.data.UpdateCheckJobService
 import com.sidhant.hume.data.loadCatalog
+import com.sidhant.hume.data.loadReviews
 import com.sidhant.hume.data.refreshCatalog
+import com.sidhant.hume.data.refreshReviews
 import rikka.shizuku.Shizuku
 import com.sidhant.hume.ui.AppRowTrailingStatus
 import com.sidhant.hume.ui.ExpressiveEmptyState
@@ -535,6 +538,12 @@ fun HumeApp(
         updates = updates.filterNot { (app, _) -> app.packageName == pkg }
     }
     var isRefreshing by remember { mutableStateOf(false) }
+    var reviews by remember { mutableStateOf<Map<String, AppRatingSummary>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        val cachedReviews = loadReviews(context)
+        if (cachedReviews.isNotEmpty()) reviews = cachedReviews
+        refreshReviews(context.filesDir, prefs)?.let { reviews = it }
+    }
     val homeListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
     val categoryListState = rememberLazyListState()
@@ -576,6 +585,7 @@ fun HumeApp(
                     if (freshCatalog != null) {
                         state = LoadState.Loaded(freshCatalog)
                     }
+                    refreshReviews(context.filesDir, prefs)?.let { reviews = it }
                 }
                 val loadedApps = (state as? LoadState.Loaded)?.apps?.let { customRepos + it }
                 if (loadedApps != null) {
@@ -1030,6 +1040,7 @@ fun HumeApp(
                                         onPinnedVersion = { savePinnedVersion(app.packageName, it) },
                                         onPinnedCert = { savePinnedCert(app.packageName, it) },
                                         task = tasks[app.packageName],
+                                        ratingSummary = reviews[app.packageName],
                                         related = remember(allApps, app) {
                                             allApps.filter {
                                                 it.packageName != app.packageName &&
@@ -2556,6 +2567,7 @@ private fun AppScreen(
     onPinnedVersion: (String?) -> Unit = {},
     onPinnedCert: (String?) -> Unit = {},
     task: PackageTask?,
+    ratingSummary: AppRatingSummary? = null,
     related: List<App>,
     onBack: () -> Unit,
     onOpenRelated: (App) -> Unit,
@@ -3195,6 +3207,58 @@ private fun AppScreen(
                 }
             }
 
+            if (!isCustom && ratingSummary != null && ratingSummary.count > 0) {
+                SectionHeader("Ratings & reviews")
+                InfoCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "${ratingSummary.avg} (${ratingSummary.count})",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    ratingSummary.reviews.take(5).forEach { r ->
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        Column(Modifier.padding(vertical = 10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    r.author,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "★ ${r.rating}/5",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            if (r.text.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    r.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             val links = remember(app, isCustom) {
                 listOfNotNull(
                     app.sourceCode?.let { "Source code" to it },
@@ -3206,12 +3270,17 @@ private fun AppScreen(
                     app.authorEmail?.let { "Email author" to "mailto:$it" },
                 ) + app.donation.map { "Donate" to it } +
                     if (!isCustom) {
+                        val reviewUrl = "https://github.com/sidhant947/Hume/issues/new?template=review.yml&package=" +
+                            Uri.encode(app.packageName) +
+                            "&title=" +
+                            Uri.encode("[Review]: ${app.name}")
                         val reportUrl = "https://github.com/sidhant947/Hume/issues/new?title=" +
                             Uri.encode("LLM/AI usage: ${app.name} (${app.packageName})") +
                             "&body=" +
                             Uri.encode("App Name: ${app.name}\nPackage ID: ${app.packageName}\nSource: ${app.sourceCode ?: "N/A"}\n\nDetails:\n")
                         listOf(
                             "F-Droid page" to "https://f-droid.org/packages/${app.packageName}/",
+                            "Write a review" to reviewUrl,
                             "Report LLM/AI usage" to reportUrl,
                         )
                     } else {

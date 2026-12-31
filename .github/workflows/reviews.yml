@@ -1,0 +1,119 @@
+name: Process App Review
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: reviews-sync
+  cancel-in-progress: false
+
+jobs:
+  process-review:
+    if: contains(github.event.issue.labels.*.name, 'app-review') || startsWith(github.event.issue.title, '[Review]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate and update reviews.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, subprocess, time, urllib.request
+
+          body = os.environ.get("ISSUE_BODY", "")
+          author = os.environ["ISSUE_AUTHOR"]
+          issue_num = os.environ["ISSUE_NUMBER"]
+
+          def close_issue(msg, reason="not planned"):
+              subprocess.run(["gh", "issue", "comment", issue_num, "--body", msg], check=False)
+              subprocess.run(["gh", "issue", "close", issue_num, "--reason", reason], check=False)
+
+          sections = {}
+          current = None
+          for line in body.splitlines():
+              if line.startswith("### "):
+                  current = line[4:].strip().lower()
+                  sections[current] = []
+              elif current is not None:
+                  sections[current].append(line)
+
+          def get_field(name):
+              val = "\n".join(sections.get(name, [])).strip()
+              return "" if val == "_No response_" else val
+
+          pkg = get_field("package name")
+          rating_raw = get_field("rating")
+          text = get_field("review")
+
+          with open("catalog.json", encoding="utf-8") as f:
+              valid_pkgs = {a["packageName"] for a in json.load(f)}
+
+          if pkg not in valid_pkgs:
+              close_issue(f"Invalid package name: `{pkg}` is not in `catalog.json`.")
+              raise SystemExit(0)
+
+          try:
+              rating = int(rating_raw)
+              if not 1 <= rating <= 5:
+                  raise ValueError
+          except ValueError:
+              close_issue(f"Invalid rating: `{rating_raw}`. Must be 1–5.")
+              raise SystemExit(0)
+
+          if len(text) > 500:
+              close_issue("Review text exceeds 500 characters. Please shorten it and reopen.")
+              raise SystemExit(0)
+
+          if re.search(r"https?://", text, re.I):
+              close_issue("Links are not allowed in reviews.")
+              raise SystemExit(0)
+
+          try:
+              with open("reviews.json", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception:
+              data = {}
+
+          entry = data.get(pkg, {"avg": 0.0, "count": 0, "reviews": []})
+          reviews = [r for r in entry.get("reviews", []) if r.get("author") != author]
+          reviews.insert(0, {
+              "author": author,
+              "rating": rating,
+              "text": text,
+              "updated": int(time.time() * 1000),
+          })
+          entry["reviews"] = reviews
+          entry["count"] = len(reviews)
+          entry["avg"] = round(sum(r["rating"] for r in reviews) / len(reviews), 1)
+          data[pkg] = entry
+
+          with open("reviews.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+
+          subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
+          subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
+          subprocess.run(["git", "add", "reviews.json"], check=True)
+          if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode != 0:
+              subprocess.run(["git", "commit", "-m", f"Update reviews.json (#{issue_num})"], check=True)
+              subprocess.run(["git", "pull", "--rebase", "origin", "main"], check=True)
+              subprocess.run(["git", "push"], check=True)
+
+          try:
+              urllib.request.urlopen("https://purge.jsdelivr.net/gh/sidhant947/Hume@main/reviews.json", timeout=10).read()
+          except Exception:
+              pass
+
+          close_issue(f"Review recorded for `{pkg}` ({rating}/5). It will appear in Hume shortly.", reason="completed")
+          EOF

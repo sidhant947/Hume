@@ -1,0 +1,32 @@
+name: App Review
+description: Submit or update a rating and review for an app in Hume
+title: "[Review]: "
+labels:
+  - app-review
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Package Name
+      description: Exact Android package ID from Hume (e.g. com.example.app)
+    validations:
+      required: true
+  - type: dropdown
+    id: rating
+    attributes:
+      label: Rating
+      options:
+        - "5"
+        - "4"
+        - "3"
+        - "2"
+        - "1"
+    validations:
+      required: true
+  - type: textarea
+    id: review
+    attributes:
+      label: Review
+      description: Optional short review (max 500 characters, no URLs)
+    validations:
+      required: false

@@ -70,10 +70,27 @@ fun App.bestVersion(sdk: Int = Build.VERSION.SDK_INT, abis: Array<String> = Buil
         .maxWithOrNull(compareBy<AppVersion> { it.versionCode }.thenByDescending { rank(it) })
 }
 
+data class AppReview(
+    val author: String,
+    val rating: Int,
+    val text: String,
+    val updated: Long,
+)
+
+data class AppRatingSummary(
+    val avg: Double,
+    val count: Int,
+    val reviews: List<AppReview>,
+)
+
 @Volatile
 private var memoryCatalog: List<App>? = null
 
+@Volatile
+private var memoryReviews: Map<String, AppRatingSummary>? = null
+
 private const val CATALOG_URL = "https://cdn.jsdelivr.net/gh/sidhant947/Hume@main/catalog.json"
+private const val REVIEWS_URL = "https://cdn.jsdelivr.net/gh/sidhant947/Hume@main/reviews.json"
 
 private fun parseCatalogStream(stream: InputStream): List<App> =
     JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
@@ -98,37 +115,66 @@ suspend fun loadCatalog(context: Context): List<App> = withContext(Dispatchers.I
     apps
 }
 
+private fun fetchIfModified(
+    url: String,
+    filesDir: File,
+    fileName: String,
+    etagKey: String,
+    prefs: SharedPreferences,
+): File? {
+    val etag = prefs.getString(etagKey, null)
+    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 8_000
+        readTimeout = 20_000
+        setRequestProperty("User-Agent", "Hume/1.0")
+        if (!etag.isNullOrEmpty()) setRequestProperty("If-None-Match", etag)
+    }
+    val code = conn.responseCode
+    if (code == 304 || code !in 200..299) {
+        runCatching { conn.errorStream?.close() }
+        if (code != 304) conn.disconnect()
+        return null
+    }
+    val tmp = File(filesDir, "$fileName.tmp")
+    val dest = File(filesDir, fileName)
+    conn.inputStream.use { input ->
+        tmp.outputStream().use { out -> input.copyTo(out) }
+    }
+    if (!tmp.renameTo(dest)) {
+        tmp.copyTo(dest, overwrite = true)
+        tmp.delete()
+    }
+    conn.getHeaderField("ETag")?.let { prefs.edit().putString(etagKey, it).apply() }
+    return dest
+}
+
 suspend fun refreshCatalog(filesDir: File, prefs: SharedPreferences): List<App>? = withContext(Dispatchers.IO) {
     runCatching {
-        val etag = prefs.getString("catalog_etag", null)
-        val conn = (URL(CATALOG_URL).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8_000
-            readTimeout = 20_000
-            setRequestProperty("User-Agent", "Hume/1.0")
-            if (!etag.isNullOrEmpty()) setRequestProperty("If-None-Match", etag)
-        }
-        val code = conn.responseCode
-        if (code == 304 || code !in 200..299) {
-            runCatching { conn.errorStream?.close() }
-            if (code != 304) conn.disconnect()
-            return@withContext null
-        }
-        val tmp = File(filesDir, "catalog.json.tmp")
-        val dest = File(filesDir, "catalog.json")
-        conn.inputStream.use { input ->
-            tmp.outputStream().use { out -> input.copyTo(out) }
-        }
-        val parsed = tmp.inputStream().use(::parseCatalogStream)
-        if (parsed.isEmpty()) {
-            tmp.delete()
-            return@withContext null
-        }
-        if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
-            tmp.delete()
-        }
-        conn.getHeaderField("ETag")?.let { prefs.edit().putString("catalog_etag", it).apply() }
+        val dest = fetchIfModified(CATALOG_URL, filesDir, "catalog.json", "catalog_etag", prefs) ?: return@withContext null
+        val parsed = dest.inputStream().use(::parseCatalogStream)
+        if (parsed.isEmpty()) return@withContext null
         memoryCatalog = parsed
+        parsed
+    }.getOrNull()
+}
+
+suspend fun loadReviews(context: Context): Map<String, AppRatingSummary> = withContext(Dispatchers.IO) {
+    memoryReviews?.let { return@withContext it }
+    val localFile = File(context.filesDir, "reviews.json")
+    val reviews = if (localFile.exists() && localFile.length() > 0) {
+        runCatching { localFile.inputStream().use(::parseReviewsStream) }.getOrDefault(emptyMap())
+    } else {
+        emptyMap()
+    }
+    if (reviews.isNotEmpty()) memoryReviews = reviews
+    reviews
+}
+
+suspend fun refreshReviews(filesDir: File, prefs: SharedPreferences): Map<String, AppRatingSummary>? = withContext(Dispatchers.IO) {
+    runCatching {
+        val dest = fetchIfModified(REVIEWS_URL, filesDir, "reviews.json", "reviews_etag", prefs) ?: return@withContext null
+        val parsed = dest.inputStream().use(::parseReviewsStream)
+        memoryReviews = parsed
         parsed
     }.getOrNull()
 }
@@ -231,4 +277,58 @@ private fun JsonReader.readStringArray(): List<String> {
     }
     endArray()
     return list
+}
+
+private fun parseReviewsStream(stream: InputStream): Map<String, AppRatingSummary> =
+    JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+        val map = HashMap<String, AppRatingSummary>()
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val pkg = reader.nextName()
+            map[pkg] = readRatingSummary(reader)
+        }
+        reader.endObject()
+        map
+    }
+
+private fun readRatingSummary(reader: JsonReader): AppRatingSummary {
+    var avg = 0.0
+    var count = 0
+    val reviews = ArrayList<AppReview>()
+    reader.beginObject()
+    while (reader.hasNext()) {
+        when (reader.nextName()) {
+            "avg" -> avg = reader.nextDouble()
+            "count" -> count = reader.nextInt()
+            "reviews" -> {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    readAppReview(reader)?.let(reviews::add)
+                }
+                reader.endArray()
+            }
+            else -> reader.skipValue()
+        }
+    }
+    reader.endObject()
+    return AppRatingSummary(avg = avg, count = count, reviews = reviews)
+}
+
+private fun readAppReview(reader: JsonReader): AppReview? {
+    var author = ""
+    var rating = 0
+    var text = ""
+    var updated = 0L
+    reader.beginObject()
+    while (reader.hasNext()) {
+        when (reader.nextName()) {
+            "author" -> author = reader.nextStringOrNull().orEmpty()
+            "rating" -> rating = reader.nextInt()
+            "text" -> text = reader.nextStringOrNull().orEmpty()
+            "updated" -> updated = reader.nextLongOrZero()
+            else -> reader.skipValue()
+        }
+    }
+    reader.endObject()
+    return if (author.isNotEmpty() && rating in 1..5) AppReview(author, rating, text, updated) else null
 }
