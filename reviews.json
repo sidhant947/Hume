@@ -1,1 +1,14 @@
-{}
+{
+  "com.sidhant.watersort": {
+    "avg": 5.0,
+    "count": 1,
+    "reviews": [
+      {
+        "author": "sidhant947",
+        "rating": 5,
+        "text": "Best Game 😌 Great for relaxation",
+        "updated": 1798699084935
+      }
+    ]
+  }
+}
