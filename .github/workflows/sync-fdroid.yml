@@ -1,0 +1,241 @@
+name: Sync F-Droid Catalog
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-fdroid:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Fetch new F-Droid apps and update catalog.json
+        run: |
+          python3 - <<'EOF'
+          import gzip, json, subprocess, urllib.request
+
+          CAT_MAP = {
+              "AI Chat": "Internet",
+              "Accessibility": "Tools",
+              "Action Game": "Games",
+              "Alarm Clock": "Tools",
+              "Ambient Sound": "Media",
+              "App Manager": "Tools",
+              "App Store & Updater": "Tools",
+              "Audiobook": "Media",
+              "Battery": "Tools",
+              "Board Game": "Games",
+              "Bookmark": "Productivity",
+              "Browser": "Internet",
+              "Calculator": "Tools",
+              "Calendar & Agenda": "Productivity",
+              "Camera": "Media",
+              "Card Game": "Games",
+              "Cast": "Media",
+              "Casual Game": "Games",
+              "Clipboard": "Tools",
+              "Clock": "Tools",
+              "Cloud Storage & File Sync": "Internet",
+              "Code & Forge": "Development",
+              "Connectivity": "Tools",
+              "Contact": "Productivity",
+              "Development": "Development",
+              "Dice": "Games",
+              "Diet": "Health",
+              "Digital Wellbeing": "Health",
+              "Download": "Tools",
+              "Draw": "Media",
+              "Ebook Reader": "Productivity",
+              "Educational Game": "Games",
+              "Email": "Internet",
+              "Emergency Action": "Tools",
+              "Emulator": "Games",
+              "File Encryption & Vault": "Security",
+              "File Manager": "Tools",
+              "File Transfer": "Tools",
+              "Finance Manager": "Productivity",
+              "Firewall": "Security",
+              "Flashlight": "Tools",
+              "Forum": "Internet",
+              "Gallery": "Media",
+              "Game Helper": "Games",
+              "Graphics": "Media",
+              "Habit Tracker": "Health",
+              "Health Manager": "Health",
+              "Icon Pack": "Customization",
+              "Internet": "Internet",
+              "Inventory": "Productivity",
+              "Keyboard & IME": "Tools",
+              "Launcher": "Customization",
+              "Local Media Player": "Media",
+              "Location Tracker & Sharer": "Navigation",
+              "Lyrics": "Media",
+              "Market & Price": "Productivity",
+              "Medication": "Health",
+              "Meditation": "Health",
+              "Mental Health": "Health",
+              "Messaging": "Internet",
+              "Multimedia": "Media",
+              "Music Practice Tool": "Media",
+              "Navigation": "Navigation",
+              "Network Analyzer": "Tools",
+              "News": "Internet",
+              "Note": "Productivity",
+              "Notification": "Tools",
+              "OCR": "Tools",
+              "Online Media Player": "Media",
+              "Party Game": "Games",
+              "Pass Wallet": "Productivity",
+              "Password & 2FA": "Security",
+              "Phone & SMS": "Internet",
+              "Platformer Game": "Games",
+              "Podcast": "Media",
+              "Public Transport": "Navigation",
+              "Push": "Internet",
+              "Puzzle Game": "Games",
+              "Radio": "Media",
+              "Reading": "Productivity",
+              "Recipe Manager": "Health",
+              "Recorder": "Media",
+              "Religion": "Productivity",
+              "Remote Access": "Tools",
+              "Remote Controller": "Tools",
+              "Role-Playing Game": "Games",
+              "Schedule": "Productivity",
+              "Science & Education": "Productivity",
+              "Security": "Security",
+              "Shooter Game": "Games",
+              "Shopping List": "Productivity",
+              "Social Network": "Internet",
+              "Speech Recognizer": "Tools",
+              "Sport Game": "Games",
+              "Sports & Health": "Health",
+              "Stopwatch": "Tools",
+              "Strategy Game": "Games",
+              "System": "Tools",
+              "Task": "Productivity",
+              "Text Editor": "Productivity",
+              "Text Encryption": "Security",
+              "Text to Speech": "Tools",
+              "Theming": "Customization",
+              "Time Tracker": "Productivity",
+              "Timer": "Tools",
+              "Translation & Dictionary": "Productivity",
+              "Unit Convertor": "Tools",
+              "VPN & Proxy": "Security",
+              "Visual Novel": "Games",
+              "Voice & Video Chat": "Internet",
+              "Volume": "Tools",
+              "Wallet": "Productivity",
+              "Wallpaper": "Customization",
+              "Weather": "Tools",
+              "Word Game": "Games",
+              "Workout": "Health",
+              "Writing": "Productivity",
+          }
+
+          REPO = "https://f-droid.org/repo"
+
+          def pick_loc(d):
+              if not isinstance(d, dict) or not d:
+                  return None
+              return d["en-US"] if "en-US" in d else next(iter(d.values()))
+
+          req = urllib.request.Request(
+              f"{REPO}/index-v2.json",
+              headers={"Accept-Encoding": "gzip", "User-Agent": "Hume-sync"},
+          )
+          with urllib.request.urlopen(req, timeout=60) as resp:
+              raw = resp.read()
+              if resp.headers.get("Content-Encoding") == "gzip":
+                  raw = gzip.decompress(raw)
+          idx = json.loads(raw)
+
+          with open("catalog.json", encoding="utf-8") as f:
+              cat = json.load(f)
+          cat_pkgs = {a["packageName"] for a in cat}
+          max_added = max(a.get("added", 0) for a in cat)
+
+          new_entries = []
+          for pkg_name, pkg_data in idx.get("packages", {}).items():
+              if pkg_name in cat_pkgs:
+                  continue
+              m = pkg_data.get("metadata", {})
+              if m.get("added", 0) <= max_added:
+                  continue
+              name = pick_loc(m.get("name")) or pkg_name
+              summary = pick_loc(m.get("summary")) or ""
+              icon_obj = pick_loc(m.get("icon"))
+              icon_url = (REPO + icon_obj["name"]) if isinstance(icon_obj, dict) and icon_obj.get("name") else None
+              fg_obj = pick_loc(m.get("featureGraphic"))
+              fg_url = (REPO + fg_obj["name"]) if isinstance(fg_obj, dict) and fg_obj.get("name") else None
+
+              cats = []
+              for fc in m.get("categories", []):
+                  hc = CAT_MAP.get(fc)
+                  if hc and hc not in cats:
+                      cats.append(hc)
+              if not cats:
+                  cats = ["Tools"]
+
+              phone_ss = pick_loc((m.get("screenshots") or {}).get("phone")) or []
+              screenshots = [REPO + s["name"] for s in phone_ss[:6] if isinstance(s, dict) and s.get("name")]
+
+              entry = {
+                  "packageName": pkg_name,
+                  "name": name,
+                  "summary": summary,
+                  "iconUrl": icon_url,
+                  "featureGraphicUrl": fg_url,
+                  "license": m.get("license") or "",
+                  "categories": cats,
+                  "sourceCode": m.get("sourceCode") or None,
+                  "website": m.get("webSite") or None,
+                  "issueTracker": m.get("issueTracker") or None,
+                  "authorName": m.get("authorName") or None,
+                  "added": m.get("added", 0),
+                  "lastUpdated": m.get("lastUpdated", 0),
+                  "screenshots": screenshots,
+              }
+              new_entries.append(entry)
+
+          if not new_entries:
+              print("No new F-Droid apps found.")
+              raise SystemExit(0)
+
+          new_entries.sort(key=lambda x: x["name"].lower())
+          combined = cat + new_entries
+
+          with open("catalog.json", "w", encoding="utf-8") as f:
+              f.write("[\n")
+              for i, entry in enumerate(combined):
+                  comma = "," if i < len(combined) - 1 else ""
+                  f.write("  " + json.dumps(entry, ensure_ascii=False) + comma + "\n")
+              f.write("]\n")
+
+          subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
+          subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
+          subprocess.run(["git", "add", "catalog.json"], check=True)
+          if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode != 0:
+              subprocess.run(["git", "commit", "-m", f"Sync {len(new_entries)} new F-Droid apps"], check=True)
+              subprocess.run(["git", "pull", "--rebase", "origin", "main"], check=True)
+              subprocess.run(["git", "push"], check=True)
+
+          try:
+              urllib.request.urlopen("https://purge.jsdelivr.net/gh/sidhant947/Hume@main/catalog.json", timeout=10).read()
+          except Exception:
+              pass
+
+          print(f"Added {len(new_entries)} new apps to catalog.json.")
+          EOF
