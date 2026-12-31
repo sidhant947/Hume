@@ -13,6 +13,7 @@ data class HumeBackupData(
     val bgCheckWifiOnly: Boolean,
     val bgCheckHours: Int,
     val favorites: Set<String>,
+    val hiddenApps: Set<String> = emptySet(),
     val customRepos: List<App>,
     val ignoredUpdates: Map<String, String>,
     val pinnedVersions: Map<String, String>,
@@ -180,6 +181,7 @@ object HumePrefs {
         bgCheckWifiOnly = prefs.getBoolean("bg_check_wifi_only", true),
         bgCheckHours = prefs.getInt("bg_check_hours", 12).takeIf { it in setOf(6, 12, 24) } ?: 12,
         favorites = prefs.getStringSet("favorites", emptySet())?.toSet().orEmpty(),
+        hiddenApps = prefs.getStringSet("hidden_apps", emptySet())?.toSet().orEmpty(),
         customRepos = loadCustomRepos(prefs),
         ignoredUpdates = loadIgnoredUpdates(prefs),
         pinnedVersions = loadPinnedVersions(prefs),
@@ -200,6 +202,7 @@ object HumePrefs {
             put("bgCheckWifiOnly", data.bgCheckWifiOnly)
             put("bgCheckHours", data.bgCheckHours)
             put("favorites", JSONArray(data.favorites.toList()))
+            put("hiddenApps", JSONArray(data.hiddenApps.toList()))
             put("customRepos", customReposToJson(data.customRepos))
             put("ignoredUpdates", JSONObject(data.ignoredUpdates))
             put("pinnedVersions", JSONObject(data.pinnedVersions))
@@ -238,6 +241,7 @@ object HumePrefs {
         }
 
         val favorites = readStringSet("favorites", prefs.getStringSet("favorites", emptySet())?.toSet().orEmpty())
+        val hiddenApps = readStringSet("hiddenApps", prefs.getStringSet("hidden_apps", emptySet())?.toSet().orEmpty())
         val customRepos = obj.optJSONArray("customRepos")?.let(::parseCustomReposArray) ?: loadCustomRepos(prefs)
         val ignoredUpdates = readMap("ignoredUpdates", loadIgnoredUpdates(prefs))
         val pinnedVersions = readMap("pinnedVersions", loadPinnedVersions(prefs))
@@ -256,6 +260,7 @@ object HumePrefs {
             .putBoolean("bg_check_wifi_only", bgWifiOnly)
             .putInt("bg_check_hours", bgHours)
             .putStringSet("favorites", favorites)
+            .putStringSet("hidden_apps", hiddenApps)
             .putStringSet("prerelease_apps", prereleaseApps)
             .apply()
         saveCustomRepos(prefs, customRepos)
@@ -273,6 +278,7 @@ object HumePrefs {
             bgCheckWifiOnly = bgWifiOnly,
             bgCheckHours = bgHours,
             favorites = favorites,
+            hiddenApps = hiddenApps,
             customRepos = customRepos,
             ignoredUpdates = ignoredUpdates,
             pinnedVersions = pinnedVersions,

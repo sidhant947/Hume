@@ -284,6 +284,9 @@ class MainActivity : ComponentActivity() {
             var favorites by remember {
                 mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet().orEmpty())
             }
+            var hiddenApps by remember {
+                mutableStateOf(prefs.getStringSet("hidden_apps", emptySet())?.toSet().orEmpty())
+            }
             var autoDeleteApk by rememberSaveable {
                 mutableStateOf(prefs.getBoolean("auto_delete_apk", true))
             }
@@ -328,6 +331,7 @@ class MainActivity : ComponentActivity() {
                     bgCheckWifiOnly = bgCheckWifiOnly,
                     bgCheckHours = bgCheckHours,
                     favorites = favorites,
+                    hiddenApps = hiddenApps,
                     prefs = prefs,
                     restoreNonce = restoreNonce,
                     sharedRepoUrl = pendingSharedUrl,
@@ -374,6 +378,7 @@ class MainActivity : ComponentActivity() {
                         bgCheckWifiOnly = data.bgCheckWifiOnly
                         bgCheckHours = data.bgCheckHours
                         favorites = data.favorites
+                        hiddenApps = data.hiddenApps
                         SourceResolver.clearCache()
                         restoreNonce++
                     },
@@ -381,6 +386,11 @@ class MainActivity : ComponentActivity() {
                         val next = if (pkg in favorites) favorites - pkg else favorites + pkg
                         favorites = next
                         prefs.edit().putStringSet("favorites", next).apply()
+                    },
+                    onToggleHidden = { pkg ->
+                        val next = if (pkg in hiddenApps) hiddenApps - pkg else hiddenApps + pkg
+                        hiddenApps = next
+                        prefs.edit().putStringSet("hidden_apps", next).apply()
                     },
                 )
             }
@@ -407,6 +417,7 @@ fun HumeApp(
     bgCheckWifiOnly: Boolean,
     bgCheckHours: Int,
     favorites: Set<String>,
+    hiddenApps: Set<String>,
     prefs: android.content.SharedPreferences,
     restoreNonce: Int,
     sharedRepoUrl: String?,
@@ -421,6 +432,7 @@ fun HumeApp(
     onBgCheckHours: (Int) -> Unit,
     onBackupImported: (HumeBackupData) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onToggleHidden: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var state by remember { mutableStateOf<LoadState>(LoadState.Loading) }
@@ -591,7 +603,7 @@ fun HumeApp(
                 if (loadedApps != null) {
                     if (force) SourceResolver.clearCache()
                     val repoSiblings = SourceResolver.siblingsByRepo(loadedApps)
-                    val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
+                    val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions && it.packageName !in hiddenApps }
                     val sem = Semaphore(4)
                     val found = coroutineScope {
                         installedCatalogApps.map { app ->
@@ -661,7 +673,16 @@ fun HumeApp(
         LoadState.Loading -> LoadingScreen()
         is LoadState.Failed -> ErrorScreen(s.message) { attempt++ }
         is LoadState.Loaded -> {
-            val allApps = remember(s.apps, customRepos) { customRepos + s.apps }
+            val rawAllApps = remember(s.apps, customRepos) { customRepos + s.apps }
+            val allApps = remember(rawAllApps, hiddenApps) {
+                if (hiddenApps.isEmpty()) rawAllApps else rawAllApps.filterNot { it.packageName in hiddenApps }
+            }
+            val visibleCustomRepos = remember(customRepos, hiddenApps) {
+                if (hiddenApps.isEmpty()) customRepos else customRepos.filterNot { it.packageName in hiddenApps }
+            }
+            val visibleUpdates = remember(updates, hiddenApps) {
+                if (hiddenApps.isEmpty()) updates else updates.filterNot { it.first.packageName in hiddenApps }
+            }
             val repoSiblings = remember(allApps) { SourceResolver.siblingsByRepo(allApps) }
             val sp = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
             val fx = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -903,12 +924,15 @@ fun HumeApp(
                                         },
                                     )
                                     MainTab.APPS -> AppsTab(
-                                        updates = updates,
+                                        updates = visibleUpdates,
                                         installedApps = remember(allApps, installed) {
                                             allApps.filter { it.packageName in installed }
                                                 .sortedBy { it.name.lowercase() }
                                         },
-                                        customRepos = customRepos,
+                                        customRepos = visibleCustomRepos,
+                                        hiddenApps = remember(rawAllApps, hiddenApps) {
+                                            if (hiddenApps.isEmpty()) emptyList() else rawAllApps.filter { it.packageName in hiddenApps }
+                                        },
                                         savedApps = remember(allApps, favorites) {
                                             if (favorites.isEmpty()) emptyList() else allApps.filter { it.packageName in favorites }
                                         },
@@ -920,6 +944,7 @@ fun HumeApp(
                                         isRefreshing = isRefreshing,
                                         horizontalMargin = horizontalMargin,
                                         onOpen = { selectedPackage = it.packageName },
+                                        onUnhide = onToggleHidden,
                                         onSkipUpdate = skipUpdate,
                                         onClearIgnored = {
                                             clearIgnoredUpdates()
@@ -1022,8 +1047,10 @@ fun HumeApp(
                                         installedVersionName = installedNames[app.packageName],
                                         installedPackages = installed.keys,
                                         isFavorite = app.packageName in favorites,
+                                        isHidden = app.packageName in hiddenApps,
                                         isCustom = customRepos.any { it.packageName == app.packageName },
                                         onToggleFavorite = { onToggleFavorite(app.packageName) },
+                                        onToggleHidden = { onToggleHidden(app.packageName) },
                                         onRemoveCustom = {
                                             saveCustomRepos(customRepos.filterNot { it.packageName == app.packageName })
                                             selectedPackage = null
@@ -2516,15 +2543,15 @@ private fun ZoomableScreenshot(url: String) {
             value = runCatching { ImageCache.load(url, 1080) }.getOrNull()?.asImageBitmap()
         }
     }
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(url) { mutableStateOf(1f) }
+    var offset by remember(url) { mutableStateOf(Offset.Zero) }
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         scale = (scale * zoomChange).coerceIn(1f, 5f)
         offset = if (scale <= 1f) Offset.Zero else Offset(offset.x + panChange.x, offset.y + panChange.y)
     }
     val bmp = bitmap
     Box(
-        Modifier.fillMaxSize().transformable(transformState),
+        Modifier.fillMaxSize().transformable(state = transformState, canPan = { scale > 1f }),
         contentAlignment = Alignment.Center,
     ) {
         if (bmp == null) {
@@ -2552,8 +2579,10 @@ private fun AppScreen(
     installedVersionName: String?,
     installedPackages: Set<String>,
     isFavorite: Boolean,
+    isHidden: Boolean,
     isCustom: Boolean,
     onToggleFavorite: () -> Unit,
+    onToggleHidden: () -> Unit,
     onRemoveCustom: () -> Unit,
     githubToken: String,
     siblingPackages: Set<String> = emptySet(),
@@ -3022,6 +3051,22 @@ private fun AppScreen(
                             if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = if (isFavorite) "Remove from saved" else "Save app",
                             tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    VerticalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    StatActionCell(
+                        label = if (isHidden) "Hidden" else "Hide",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleHidden()
+                        },
+                        modifier = cellMod,
+                    ) {
+                        Icon(
+                            if (isHidden) Icons.Default.Check else Icons.Default.Clear,
+                            contentDescription = if (isHidden) "Unhide app" else "Hide app",
+                            tint = if (isHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -4633,6 +4678,7 @@ private fun AppsTab(
     updates: List<Pair<App, AppVersion>>,
     installedApps: List<App>,
     customRepos: List<App>,
+    hiddenApps: List<App>,
     savedApps: List<App>,
     installed: Map<String, Int>,
     installedNames: Map<String, String>,
@@ -4642,6 +4688,7 @@ private fun AppsTab(
     isRefreshing: Boolean,
     horizontalMargin: Dp = 16.dp,
     onOpen: (App) -> Unit,
+    onUnhide: (String) -> Unit,
     onSkipUpdate: (String, String) -> Unit,
     onClearIgnored: () -> Unit,
     onRefreshIndex: () -> Unit,
@@ -4672,7 +4719,7 @@ private fun AppsTab(
         },
         modifier = Modifier.fillMaxSize(),
     ) {
-        if (updates.isEmpty() && installedApps.isEmpty() && customRepos.isEmpty() && savedApps.isEmpty()) {
+        if (updates.isEmpty() && installedApps.isEmpty() && customRepos.isEmpty() && hiddenApps.isEmpty() && savedApps.isEmpty()) {
             val badgeScale = remember { Animatable(0.6f) }
             LaunchedEffect(Unit) {
                 badgeScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
@@ -4948,6 +4995,26 @@ private fun AppsTab(
                             cachedApkNames = cachedApkNames,
                             showTrailingStatus = true,
                         ) { onOpen(app) }
+                    }
+                }
+                if (hiddenApps.isNotEmpty()) {
+                    item(key = "hidden_header", contentType = "header") {
+                        ExpressiveSectionTitle("Hidden apps", subtitle = "${hiddenApps.size} hidden • Tap to unhide", horizontalPadding = 4.dp)
+                    }
+                    itemsIndexed(hiddenApps, key = { _, it -> "hidden:${it.packageName}" }, contentType = { _, _ -> "app_row" }) { index, app ->
+                        AppRow(
+                            app = app,
+                            index = index,
+                            count = hiddenApps.size,
+                            installedCode = installed[app.packageName],
+                            hasUpdate = false,
+                            task = null,
+                            cachedApkNames = cachedApkNames,
+                            showTrailingStatus = false,
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUnhide(app.packageName)
+                        }
                     }
                 }
                 if (savedApps.isNotEmpty()) {
