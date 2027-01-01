@@ -6,6 +6,8 @@ import android.util.LruCache
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.File
@@ -14,6 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 object ImageCache {
     private const val MAX_DISK_BYTES = 64L * 1024 * 1024
@@ -21,6 +24,8 @@ object ImageCache {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private val inFlight = ConcurrentHashMap<String, Deferred<Bitmap?>>()
+    private val fetchSemaphore = Semaphore(6)
+    private val saveCounter = AtomicInteger(0)
 
     @Volatile
     private var dir: File? = null
@@ -29,8 +34,8 @@ object ImageCache {
         dir = File(cacheDir, "images").apply { mkdirs() }
     }
 
-    fun peek(url: String?, maxPx: Int = 512): Bitmap? =
-        url?.let { mem.get("$it#$maxPx") }
+    fun peek(url: String?, maxPx: Int = 512, preferRgb565: Boolean = false): Bitmap? =
+        url?.let { mem.get("$it#$maxPx#$preferRgb565") }
 
     fun diskSize(): Long = dir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
 
@@ -39,8 +44,8 @@ object ImageCache {
         dir?.listFiles()?.forEach { it.delete() }
     }
 
-    suspend fun load(url: String, maxPx: Int = 512): Bitmap? {
-        val key = "$url#$maxPx"
+    suspend fun load(url: String, maxPx: Int = 512, preferRgb565: Boolean = false): Bitmap? {
+        val key = "$url#$maxPx#$preferRgb565"
         mem.get(key)?.let { return it }
         inFlight[key]?.let { return it.await() }
         val created = CompletableDeferred<Bitmap?>()
@@ -49,16 +54,19 @@ object ImageCache {
         return try {
             val bitmap = withContext(Dispatchers.IO) {
                 mem.get(key)?.let { return@withContext it }
-                val file = dir?.let { File(it, sha256(key)) }
+                val file = dir?.let { File(it, sha256(url)) }
                 val decodedFromDisk = file?.takeIf { it.isFile && it.length() > 0 }
-                    ?.let { runCatching { decodeFile(it, maxPx) }.getOrNull() }
+                    ?.let { runCatching { decodeFile(it, maxPx, preferRgb565) }.getOrNull() }
                 if (decodedFromDisk != null) {
+                    runCatching { file.setLastModified(System.currentTimeMillis()) }
                     mem.put(key, decodedFromDisk)
                     return@withContext decodedFromDisk
                 }
-                val bytes = runCatching { fetch(url) }.getOrNull() ?: return@withContext null
+                val bytes = fetchSemaphore.withPermit {
+                    runCatching { fetch(url) }.getOrNull()
+                } ?: return@withContext null
                 if (file != null) runCatching { save(file, bytes) }
-                val bitmap = runCatching { decodeBytes(bytes, maxPx) }.getOrNull() ?: return@withContext null
+                val bitmap = runCatching { decodeBytes(bytes, maxPx, preferRgb565) }.getOrNull() ?: return@withContext null
                 mem.put(key, bitmap)
                 bitmap
             }
@@ -93,7 +101,9 @@ object ImageCache {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
             }
-            trimDiskCacheIfNeeded(file.parentFile)
+            if (saveCounter.incrementAndGet() % 25 == 0) {
+                trimDiskCacheIfNeeded(file.parentFile)
+            }
         } finally {
             tmp.delete()
         }
@@ -111,23 +121,29 @@ object ImageCache {
         }
     }
 
-    private fun decodeFile(file: File, maxPx: Int): Bitmap? {
+    private fun decodeFile(file: File, maxPx: Int, preferRgb565: Boolean): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BufferedInputStream(FileInputStream(file), 16 * 1024).use {
             BitmapFactory.decodeStream(it, null, bounds)
         }
         val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxPx)
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (preferRgb565) inPreferredConfig = Bitmap.Config.RGB_565
+        }
         return BufferedInputStream(FileInputStream(file), 16 * 1024).use {
             BitmapFactory.decodeStream(it, null, opts)
         }
     }
 
-    private fun decodeBytes(bytes: ByteArray, maxPx: Int): Bitmap? {
+    private fun decodeBytes(bytes: ByteArray, maxPx: Int, preferRgb565: Boolean): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxPx)
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (preferRgb565) inPreferredConfig = Bitmap.Config.RGB_565
+        }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 

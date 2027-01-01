@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -315,6 +316,13 @@ object ApkInstaller {
 
     fun updateAll(context: Context, items: List<Pair<String, AppVersion>>) {
         val appContext = context.applicationContext
+        scope.launch {
+            updateAllSuspending(appContext, items)
+        }
+    }
+
+    suspend fun updateAllSuspending(context: Context, items: List<Pair<String, AppVersion>>) {
+        val appContext = context.applicationContext
         val pending = items.filter { (pkg, _) -> jobs[pkg]?.isActive != true }
         if (pending.isEmpty()) return
         _tasks.update { current ->
@@ -322,10 +330,10 @@ object ApkInstaller {
             pending.forEach { (pkg, _) -> next[pkg] = PackageTask.Queued }
             next
         }
-        scope.launch {
+        coroutineScope {
             for ((pkg, version) in pending) {
                 if (_tasks.value[pkg] !is PackageTask.Queued) continue
-                val job = scope.launch {
+                val job = launch {
                     runDownloadAndInstall(appContext, pkg, version, ask = true)
                 }
                 jobs[pkg] = job

@@ -12,6 +12,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -54,8 +55,12 @@ class UpdateCheckJobService : JobService() {
     }
 
     private suspend fun checkAndNotify(context: Context) {
+        SourceResolver.init(context.cacheDir)
         val prefs = context.getSharedPreferences(HumePrefs.PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("bg_check_enabled", false)) return
+        ApkInstaller.installMethod = prefs.getString("install_method", "standard") ?: "standard"
+        ApkInstaller.autoDeleteAfterInstall = prefs.getBoolean("auto_delete_apk", true)
+        ApkInstaller.pinnedCerts = HumePrefs.loadPinnedCerts(prefs)
         val githubToken = prefs.getString("github_token", "") ?: ""
         val globalPre = prefs.getBoolean("include_prereleases", false)
         val prereleaseApps = HumePrefs.loadPrereleaseApps(prefs)
@@ -71,7 +76,10 @@ class UpdateCheckJobService : JobService() {
         val installedNames = ApkInstaller.installedVersionNames(context)
         val repoSiblings = SourceResolver.siblingsByRepo(allApps)
         val targets = allApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
-        if (targets.isEmpty()) return
+        if (targets.isEmpty()) {
+            HumePrefs.saveCachedUpdates(prefs, emptyList())
+            return
+        }
 
         val sem = Semaphore(4)
         val found = coroutineScope {
@@ -90,7 +98,7 @@ class UpdateCheckJobService : JobService() {
                         val latest = res.latest ?: return@withPermit null
                         if (ignoredUpdates[app.packageName] == latest.versionName) return@withPermit null
                         if (SourceResolver.isNewerVersion(installedNames[app.packageName], latest.versionName)) {
-                            app.name to latest.versionName
+                            app to latest
                         } else {
                             null
                         }
@@ -98,8 +106,35 @@ class UpdateCheckJobService : JobService() {
                 }
             }.awaitAll().filterNotNull()
         }
+        HumePrefs.saveCachedUpdates(prefs, found.map { (app, v) -> app.packageName to v })
         if (found.isEmpty()) return
-        showNotification(context, found)
+        val autoUpdate = prefs.getBoolean("bg_auto_update", false)
+        val wifiOnly = prefs.getBoolean("bg_check_wifi_only", true)
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val networkAllowed = !wifiOnly || cm?.isActiveNetworkMetered == false
+        val remaining = if (autoUpdate && networkAllowed) {
+            val (autoTargets, manualTargets) = found.partition { (app, _) ->
+                ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName)
+            }
+            if (autoTargets.isNotEmpty()) {
+                ApkInstaller.updateAllSuspending(context, autoTargets.map { (app, v) -> app.packageName to v })
+                val updatedNames = ApkInstaller.installedVersionNames(context)
+                val failed = autoTargets.filter { (app, v) ->
+                    SourceResolver.isNewerVersion(updatedNames[app.packageName], v.versionName)
+                }
+                manualTargets + failed
+            } else {
+                found
+            }
+        } else {
+            found
+        }
+        if (remaining.isEmpty()) {
+            HumePrefs.saveCachedUpdates(prefs, emptyList())
+            return
+        }
+        HumePrefs.saveCachedUpdates(prefs, remaining.map { (app, v) -> app.packageName to v })
+        showNotification(context, remaining.map { (app, v) -> app.name to v.versionName })
     }
 
     private fun showNotification(context: Context, updates: List<Pair<String, String>>) {
@@ -111,6 +146,7 @@ class UpdateCheckJobService : JobService() {
         ensureChannel(context)
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_OPEN_TAB, "apps")
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val pending = PendingIntent.getActivity(context, 0, intent, flags)
         val title = if (updates.size == 1) "1 app update available" else "${updates.size} app updates available"
@@ -129,6 +165,7 @@ class UpdateCheckJobService : JobService() {
     }
 
     companion object {
+        const val EXTRA_OPEN_TAB = "open_tab"
         private const val JOB_ID = 7419
         private const val CHANNEL_ID = "hume_updates"
         private const val NOTIFICATION_ID = 7420

@@ -164,16 +164,10 @@ jobs:
 
           with open("catalog.json", encoding="utf-8") as f:
               cat = json.load(f)
-          cat_pkgs = {a["packageName"] for a in cat}
+          cat_by_pkg = {a["packageName"]: a for a in cat}
           max_added = max(a.get("added", 0) for a in cat)
 
-          new_entries = []
-          for pkg_name, pkg_data in idx.get("packages", {}).items():
-              if pkg_name in cat_pkgs:
-                  continue
-              m = pkg_data.get("metadata", {})
-              if m.get("added", 0) <= max_added:
-                  continue
+          def build_entry(pkg_name, m):
               name = pick_loc(m.get("name")) or pkg_name
               summary = pick_loc(m.get("summary")) or ""
               icon_obj = pick_loc(m.get("icon"))
@@ -192,7 +186,7 @@ jobs:
               phone_ss = pick_loc((m.get("screenshots") or {}).get("phone")) or []
               screenshots = [REPO + s["name"] for s in phone_ss[:6] if isinstance(s, dict) and s.get("name")]
 
-              entry = {
+              return {
                   "packageName": pkg_name,
                   "name": name,
                   "summary": summary,
@@ -208,10 +202,24 @@ jobs:
                   "lastUpdated": m.get("lastUpdated", 0),
                   "screenshots": screenshots,
               }
-              new_entries.append(entry)
 
-          if not new_entries:
-              print("No new F-Droid apps found.")
+          new_entries = []
+          updated_count = 0
+          for pkg_name, pkg_data in idx.get("packages", {}).items():
+              m = pkg_data.get("metadata", {})
+              existing = cat_by_pkg.get(pkg_name)
+              if existing is not None:
+                  fresh = build_entry(pkg_name, m)
+                  if any(existing.get(k) != v for k, v in fresh.items()):
+                      existing.update(fresh)
+                      updated_count += 1
+                  continue
+              if m.get("added", 0) <= max_added:
+                  continue
+              new_entries.append(build_entry(pkg_name, m))
+
+          if not new_entries and updated_count == 0:
+              print("No F-Droid catalog changes found.")
               raise SystemExit(0)
 
           new_entries.sort(key=lambda x: x["name"].lower())
@@ -228,7 +236,7 @@ jobs:
           subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
           subprocess.run(["git", "add", "catalog.json"], check=True)
           if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode != 0:
-              subprocess.run(["git", "commit", "-m", f"Sync {len(new_entries)} new F-Droid apps"], check=True)
+              subprocess.run(["git", "commit", "-m", f"Sync F-Droid catalog (+{len(new_entries)}, ~{updated_count})"], check=True)
               subprocess.run(["git", "pull", "--rebase", "origin", "main"], check=True)
               subprocess.run(["git", "push"], check=True)
 
@@ -237,5 +245,5 @@ jobs:
           except Exception:
               pass
 
-          print(f"Added {len(new_entries)} new apps to catalog.json.")
+          print(f"Added {len(new_entries)} new apps and updated {updated_count} existing apps in catalog.json.")
           EOF

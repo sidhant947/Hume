@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.GZIPInputStream
 
 data class AntiFeature(val key: String, val reason: String)
 
@@ -93,7 +94,7 @@ private const val CATALOG_URL = "https://cdn.jsdelivr.net/gh/sidhant947/Hume@mai
 private const val REVIEWS_URL = "https://cdn.jsdelivr.net/gh/sidhant947/Hume@main/reviews.json"
 
 private fun parseCatalogStream(stream: InputStream): List<App> =
-    JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+    JsonReader(InputStreamReader(stream.buffered(32 * 1024), Charsets.UTF_8)).use { reader ->
         val list = ArrayList<App>(2048)
         reader.beginArray()
         while (reader.hasNext()) {
@@ -127,6 +128,7 @@ private fun fetchIfModified(
         connectTimeout = 8_000
         readTimeout = 20_000
         setRequestProperty("User-Agent", "Hume/1.0")
+        setRequestProperty("Accept-Encoding", "gzip")
         if (!etag.isNullOrEmpty()) setRequestProperty("If-None-Match", etag)
     }
     val code = conn.responseCode
@@ -137,7 +139,13 @@ private fun fetchIfModified(
     }
     val tmp = File(filesDir, "$fileName.tmp")
     val dest = File(filesDir, fileName)
-    conn.inputStream.use { input ->
+    val rawStream = conn.inputStream
+    val stream = if (conn.getHeaderField("Content-Encoding")?.equals("gzip", ignoreCase = true) == true) {
+        GZIPInputStream(rawStream)
+    } else {
+        rawStream
+    }
+    stream.use { input ->
         tmp.outputStream().use { out -> input.copyTo(out) }
     }
     if (!tmp.renameTo(dest)) {
@@ -280,7 +288,7 @@ private fun JsonReader.readStringArray(): List<String> {
 }
 
 private fun parseReviewsStream(stream: InputStream): Map<String, AppRatingSummary> =
-    JsonReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+    JsonReader(InputStreamReader(stream.buffered(32 * 1024), Charsets.UTF_8)).use { reader ->
         val map = HashMap<String, AppRatingSummary>()
         reader.beginObject()
         while (reader.hasNext()) {

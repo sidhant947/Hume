@@ -7,11 +7,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -71,6 +73,13 @@ object SourceResolver {
 
     private val repoCache = ConcurrentHashMap<String, RawRepoReleases>()
     private val fdroidCache = ConcurrentHashMap<String, ResolvedRelease>()
+
+    @Volatile
+    private var httpCacheDir: File? = null
+
+    fun init(cacheDir: File) {
+        httpCacheDir = File(cacheDir, "http").apply { mkdirs() }
+    }
 
     private val BOILERPLATE_TOKENS = setOf(
         "com", "org", "net", "io", "me", "de", "fr", "ru", "uk", "eu", "ch", "at",
@@ -630,13 +639,32 @@ object SourceResolver {
     private class RateLimitException(message: String) : RuntimeException(message)
 
     private fun httpGet(url: String, headers: Map<String, String>): String {
+        val dir = httpCacheDir
+        val key = if (dir != null) {
+            MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
+        } else {
+            null
+        }
+        val bodyFile = if (dir != null && key != null) File(dir, "$key.body") else null
+        val etagFile = if (dir != null && key != null) File(dir, "$key.etag") else null
+        val cachedEtag = if (bodyFile?.isFile == true && etagFile?.isFile == true) {
+            runCatching { etagFile.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 12_000
             readTimeout = 20_000
             setRequestProperty("User-Agent", "Hume/1.0")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (cachedEtag != null) setRequestProperty("If-None-Match", cachedEtag)
         }
         val code = conn.responseCode
+        if (code == 304 && bodyFile != null) {
+            runCatching { conn.errorStream?.close() }
+            conn.disconnect()
+            return bodyFile.readText()
+        }
         if (code == 403 || code == 429) {
             runCatching { conn.errorStream?.close() }
             conn.disconnect()
@@ -647,7 +675,15 @@ object SourceResolver {
             conn.disconnect()
             error("Host returned $code")
         }
-        return conn.inputStream.bufferedReader().use { it.readText() }
+        val text = conn.inputStream.bufferedReader().use { it.readText() }
+        val newEtag = conn.getHeaderField("ETag")
+        if (bodyFile != null && etagFile != null && !newEtag.isNullOrBlank()) {
+            runCatching {
+                bodyFile.writeText(text)
+                etagFile.writeText(newEtag)
+            }
+        }
+        return text
     }
 
     private fun parseIsoMs(iso: String): Long {

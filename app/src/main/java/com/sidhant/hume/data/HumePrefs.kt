@@ -12,6 +12,7 @@ data class HumeBackupData(
     val bgCheckEnabled: Boolean,
     val bgCheckWifiOnly: Boolean,
     val bgCheckHours: Int,
+    val bgAutoUpdate: Boolean,
     val favorites: Set<String>,
     val hiddenApps: Set<String> = emptySet(),
     val customRepos: List<App>,
@@ -180,6 +181,7 @@ object HumePrefs {
         bgCheckEnabled = prefs.getBoolean("bg_check_enabled", false),
         bgCheckWifiOnly = prefs.getBoolean("bg_check_wifi_only", true),
         bgCheckHours = prefs.getInt("bg_check_hours", 12).takeIf { it in setOf(6, 12, 24) } ?: 12,
+        bgAutoUpdate = prefs.getBoolean("bg_auto_update", false),
         favorites = prefs.getStringSet("favorites", emptySet())?.toSet().orEmpty(),
         hiddenApps = prefs.getStringSet("hidden_apps", emptySet())?.toSet().orEmpty(),
         customRepos = loadCustomRepos(prefs),
@@ -201,6 +203,7 @@ object HumePrefs {
             put("bgCheckEnabled", data.bgCheckEnabled)
             put("bgCheckWifiOnly", data.bgCheckWifiOnly)
             put("bgCheckHours", data.bgCheckHours)
+            put("bgAutoUpdate", data.bgAutoUpdate)
             put("favorites", JSONArray(data.favorites.toList()))
             put("hiddenApps", JSONArray(data.hiddenApps.toList()))
             put("customRepos", customReposToJson(data.customRepos))
@@ -224,6 +227,7 @@ object HumePrefs {
         val bgWifiOnly = obj.optBoolean("bgCheckWifiOnly", prefs.getBoolean("bg_check_wifi_only", true))
         val bgHours = obj.optInt("bgCheckHours", prefs.getInt("bg_check_hours", 12))
             .takeIf { it in setOf(6, 12, 24) } ?: 12
+        val bgAutoUpdate = obj.optBoolean("bgAutoUpdate", prefs.getBoolean("bg_auto_update", false))
 
         fun readStringSet(key: String, fallback: Set<String>): Set<String> {
             val arr = obj.optJSONArray(key) ?: return fallback
@@ -259,6 +263,7 @@ object HumePrefs {
             .putBoolean("bg_check_enabled", bgEnabled)
             .putBoolean("bg_check_wifi_only", bgWifiOnly)
             .putInt("bg_check_hours", bgHours)
+            .putBoolean("bg_auto_update", bgAutoUpdate)
             .putStringSet("favorites", favorites)
             .putStringSet("hidden_apps", hiddenApps)
             .putStringSet("prerelease_apps", prereleaseApps)
@@ -277,6 +282,7 @@ object HumePrefs {
             bgCheckEnabled = bgEnabled,
             bgCheckWifiOnly = bgWifiOnly,
             bgCheckHours = bgHours,
+            bgAutoUpdate = bgAutoUpdate,
             favorites = favorites,
             hiddenApps = hiddenApps,
             customRepos = customRepos,
@@ -286,5 +292,51 @@ object HumePrefs {
             prereleaseApps = prereleaseApps,
             pinnedCerts = pinnedCerts,
         )
+    }
+
+    fun saveCachedUpdates(prefs: SharedPreferences, updates: List<Pair<String, AppVersion>>) {
+        val arr = JSONArray()
+        updates.forEach { (pkg, v) ->
+            arr.put(
+                JSONObject().apply {
+                    put("packageName", pkg)
+                    put("versionName", v.versionName)
+                    put("versionCode", v.versionCode)
+                    put("added", v.added)
+                    put("apkUrl", v.apkUrl)
+                    put("size", v.size)
+                    put("sha256", v.sha256)
+                    put("whatsNew", v.whatsNew)
+                    put("prerelease", v.prerelease)
+                }
+            )
+        }
+        prefs.edit().putString("cached_updates", arr.toString()).apply()
+    }
+
+    fun loadCachedUpdates(prefs: SharedPreferences): Map<String, AppVersion> {
+        val raw = prefs.getString("cached_updates", "").orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = LinkedHashMap<String, AppVersion>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val pkg = obj.optString("packageName").takeIf { it.isNotBlank() } ?: continue
+                val ver = obj.optString("versionName").takeIf { it.isNotBlank() } ?: continue
+                val apkUrl = obj.optString("apkUrl").takeIf { it.isNotBlank() } ?: continue
+                out[pkg] = AppVersion(
+                    versionName = ver,
+                    versionCode = obj.optInt("versionCode", 0),
+                    added = obj.optLong("added", 0L),
+                    apkUrl = apkUrl,
+                    size = obj.optLong("size", 0L),
+                    sha256 = obj.optString("sha256"),
+                    whatsNew = obj.optString("whatsNew"),
+                    prerelease = obj.optBoolean("prerelease", false),
+                )
+            }
+            out
+        }.getOrDefault(emptyMap())
     }
 }

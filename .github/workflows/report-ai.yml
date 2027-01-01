@@ -1,0 +1,137 @@
+name: Process AI Report
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  process-ai-report:
+    if: (contains(github.event.issue.labels.*.name, 'ai-report') || startsWith(github.event.issue.title, '[AI Report]')) && (github.event.action == 'opened' || github.event.label.name == 'approved')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate and update catalog.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT_ACTION: ${{ github.event.action }}
+          HAS_APPROVED: ${{ contains(github.event.issue.labels.*.name, 'approved') }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, subprocess, urllib.parse, urllib.request
+
+          body = os.environ.get("ISSUE_BODY", "")
+          issue_num = os.environ["ISSUE_NUMBER"]
+          token = os.environ.get("GH_TOKEN", "")
+          has_approved = os.environ.get("HAS_APPROVED", "false").lower() == "true"
+
+          def close_issue(msg, reason="not planned"):
+              subprocess.run(["gh", "issue", "comment", issue_num, "--body", msg], check=False)
+              subprocess.run(["gh", "issue", "close", issue_num, "--reason", reason], check=False)
+
+          sections = {}
+          current = None
+          for line in body.splitlines():
+              if line.startswith("### "):
+                  current = line[4:].strip().lower()
+                  sections[current] = []
+              elif current is not None:
+                  sections[current].append(line)
+
+          def get_field(name):
+              val = "\n".join(sections.get(name, [])).strip()
+              return "" if val == "_No response_" else val
+
+          pkg = get_field("package name")
+          action = get_field("action") or "Mark as AI-assisted"
+          mark_ai = action.lower().startswith("mark")
+
+          with open("catalog.json", encoding="utf-8") as f:
+              cat = json.load(f)
+
+          target = next((a for a in cat if a["packageName"] == pkg), None)
+          if target is None:
+              close_issue(f"Invalid package name: `{pkg}` is not in `catalog.json`.")
+              raise SystemExit(0)
+
+          AGENT_FILES_RE = re.compile(
+              r"(^|/)(agents\.md|claude\.md|claude\.local\.md|gemini\.md|codex\.md|"
+              r"\.cursorrules|\.cursor/rules/.*|\.windsurfrules|\.windsurf/rules/.*|"
+              r"\.clinerules|\.clinerules/.*|\.roorules|\.roo/rules/.*|"
+              r"\.github/copilot-instructions\.md|\.github/instructions/.*|"
+              r"\.claude/.*|\.codex/.*|\.aider\.conf\.yml|opencode\.json)$",
+              re.I,
+          )
+          VENDOR_RE = re.compile(r"(^|/)(third_party|vendor|node_modules|submodules)/", re.I)
+
+          def has_agent_files(source_code):
+              if not source_code or "github.com" not in source_code:
+                  return False
+              parts = urllib.parse.urlparse(source_code.rstrip("/")).path.strip("/").split("/")
+              if len(parts) < 2:
+                  return False
+              headers = {"Accept": "application/vnd.github+json", "User-Agent": "Hume-ai-report"}
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{parts[0]}/{parts[1]}/git/trees/HEAD?recursive=1",
+                  headers=headers,
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      tree = json.loads(r.read())
+                  return any(
+                      not VENDOR_RE.search(i.get("path", "")) and AGENT_FILES_RE.search(i.get("path", ""))
+                      for i in tree.get("tree", [])
+                  )
+              except Exception:
+                  return False
+
+          if not has_approved:
+              if not (mark_ai and has_agent_files(target.get("sourceCode"))):
+                  subprocess.run(
+                      ["gh", "issue", "comment", issue_num, "--body", "Queued for maintainer review (add `approved` label to apply)."],
+                      check=False,
+                  )
+                  raise SystemExit(0)
+
+          if mark_ai:
+              target["aiAssisted"] = True
+          else:
+              target.pop("aiAssisted", None)
+
+          with open("catalog.json", "w", encoding="utf-8") as f:
+              f.write("[\n")
+              for i, entry in enumerate(cat):
+                  comma = "," if i < len(cat) - 1 else ""
+                  f.write("  " + json.dumps(entry, ensure_ascii=False) + comma + "\n")
+              f.write("]\n")
+
+          subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
+          subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
+          subprocess.run(["git", "add", "catalog.json"], check=True)
+          if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode != 0:
+              subprocess.run(["git", "commit", "-m", f"Update aiAssisted for {pkg} (#{issue_num})"], check=True)
+              subprocess.run(["git", "pull", "--rebase", "origin", "main"], check=True)
+              subprocess.run(["git", "push"], check=True)
+
+          try:
+              urllib.request.urlopen("https://purge.jsdelivr.net/gh/sidhant947/Hume@main/catalog.json", timeout=10).read()
+          except Exception:
+              pass
+
+          status = "marked as AI-assisted" if mark_ai else "removed AI-assisted tag"
+          close_issue(f"Updated `{pkg}` ({status}) in `catalog.json`.", reason="completed")
+          EOF

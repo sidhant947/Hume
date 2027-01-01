@@ -1,0 +1,29 @@
+name: Report LLM/AI Usage
+description: Report an app as AI-assisted or request removal of the AI-assisted tag
+title: "[AI Report]: "
+labels:
+  - ai-report
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Package Name
+      description: Exact Android package ID from Hume (e.g. com.example.app)
+    validations:
+      required: true
+  - type: dropdown
+    id: action
+    attributes:
+      label: Action
+      options:
+        - Mark as AI-assisted
+        - Remove AI-assisted tag
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Link to evidence (e.g. AGENTS.md, CLAUDE.md, AI commits, or explanation)
+    validations:
+      required: false
