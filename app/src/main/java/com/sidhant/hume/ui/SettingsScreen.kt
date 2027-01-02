@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalLayoutApi::class)
 
 package com.sidhant.hume.ui
 
@@ -7,9 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,39 +20,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -63,31 +51,41 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.sidhant.hume.data.ApkInstaller
 import com.sidhant.hume.data.App
 import com.sidhant.hume.data.HumeBackupData
 import com.sidhant.hume.data.HumePrefs
 import com.sidhant.hume.data.ImageCache
 import com.sidhant.hume.data.SourceResolver
-import rikka.shizuku.Shizuku
-import com.sidhant.hume.ui.HumeTopBar
+import com.sidhant.hume.ui.components.HumeSwitch
+import com.sidhant.hume.ui.components.LocalAppHazeState
+import com.sidhant.hume.ui.components.SettingsGroup
+import com.sidhant.hume.ui.components.SettingsPageTitle
+import com.sidhant.hume.ui.components.SettingsRow
+import com.sidhant.hume.ui.components.SettingsRowDivider
+import com.sidhant.hume.ui.components.SettingsRowInset
+import com.sidhant.hume.ui.components.optionalHazeSource
+import com.sidhant.hume.ui.components.topBarContentPadding
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 import java.io.File
-
 
 @Composable
 internal fun SettingsScreen(
     themeMode: String,
+    reduceBlur: Boolean,
     githubToken: String,
     autoDeleteApk: Boolean,
     includePrereleases: Boolean,
@@ -98,6 +96,7 @@ internal fun SettingsScreen(
     bgAutoUpdate: Boolean,
     prefs: android.content.SharedPreferences,
     onThemeMode: (String) -> Unit,
+    onReduceBlur: (Boolean) -> Unit,
     onGithubToken: (String) -> Unit,
     onAutoDeleteApk: (Boolean) -> Unit,
     onIncludePrereleases: (Boolean) -> Unit,
@@ -112,6 +111,8 @@ internal fun SettingsScreen(
     cacheDir: File,
 ) {
     val settingsContext = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val hazeState = remember { HazeState() }
     var tick by remember { mutableStateOf(0) }
     var tokenDraft by rememberSaveable(githubToken) { mutableStateOf(githubToken) }
     var backupStatus by remember { mutableStateOf<String?>(null) }
@@ -166,400 +167,333 @@ internal fun SettingsScreen(
         "system" to "System",
         "light" to "Light",
         "dark" to "Dark",
-        "amoled" to "AMOLED",
     )
     val haptic = LocalHapticFeedback.current
-    Scaffold(
-        topBar = {
-            HumeTopBar(
-                onBack = onBack,
-                title = { Text("Settings", style = MaterialTheme.typography.titleLargeEmphasized) },
-            )
-        },
-    ) { inner ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
-            Column(
-                Modifier.fillMaxSize().widthIn(max = 840.dp).verticalScroll(rememberScrollState()).padding(bottom = 32.dp),
+
+    CompositionLocalProvider(LocalAppHazeState provides hazeState) {
+        Box(Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize().optionalHazeSource(hazeState).background(cs.background),
+                contentAlignment = Alignment.TopCenter,
             ) {
-            SectionHeader("Appearance")
-            var themeMenuOpen by remember { mutableStateOf(false) }
-            val currentModeLabel = modes.firstOrNull { it.first == themeMode }?.second ?: "System"
-            InfoCard {
-                Box {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { themeMenuOpen = true }
-                            .padding(vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Theme", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                currentModeLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Select theme",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = themeMenuOpen,
-                        onDismissRequest = { themeMenuOpen = false },
-                        shape = RoundedCornerShape(20.dp),
-                    ) {
-                        modes.forEach { (key, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                trailingIcon = if (themeMode == key) {
-                                    { Icon(Icons.Default.Check, contentDescription = null) }
-                                } else {
-                                    null
-                                },
-                                onClick = {
-                                    themeMenuOpen = false
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onThemeMode(key)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 840.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = topBarContentPadding(), bottom = 36.dp),
+                ) {
+                    SettingsPageTitle("Settings")
 
-            SectionHeader("Storage")
-            InfoCard {
-                StorageRow("Image cache", imageBytes) {
-                    settingsScope.launch(Dispatchers.IO) {
-                        ImageCache.clear()
-                        withContext(Dispatchers.Main) { tick++ }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                StorageRow("Downloaded APKs", apkBytes) {
-                    settingsScope.launch(Dispatchers.IO) {
-                        ApkInstaller.clearCache(cacheDir)
-                        withContext(Dispatchers.Main) { tick++ }
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Auto-delete after install", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Remove downloaded APKs once installed",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    SettingsGroup(header = "Appearance") {
+                        var themeMenuOpen by remember { mutableStateOf(false) }
+                        val currentModeLabel = modes.firstOrNull { it.first == themeMode }?.second ?: "System"
+                        SettingsRow(
+                            title = "Theme",
+                            onClick = { themeMenuOpen = true },
+                            trailing = {
+                                Box {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(currentModeLabel, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant)
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = cs.onSurfaceVariant)
+                                    }
+                                    DropdownMenu(
+                                        expanded = themeMenuOpen,
+                                        onDismissRequest = { themeMenuOpen = false },
+                                        containerColor = cs.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(14.dp),
+                                        offset = androidx.compose.ui.unit.DpOffset(0.dp, 8.dp),
+                                    ) {
+                                        modes.forEach { (key, label) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label, color = cs.onBackground) },
+                                                trailingIcon = if (themeMode == key) {
+                                                    { Icon(Icons.Default.Check, contentDescription = null, tint = cs.onBackground) }
+                                                } else {
+                                                    null
+                                                },
+                                                onClick = {
+                                                    themeMenuOpen = false
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onThemeMode(key)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            },
                         )
-                    }
-                    Switch(
-                        checked = autoDeleteApk,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onAutoDeleteApk(it)
-                        },
-                    )
-                }
-            }
-
-            SectionHeader("Updates")
-            InfoCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Include pre-releases", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Allow beta and RC builds for all apps",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = includePrereleases,
-                        onCheckedChange = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onIncludePrereleases(it)
-                        },
-                    )
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Background update checks", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Notify when installed apps have updates",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = bgCheckEnabled,
-                        onCheckedChange = { enabled ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(settingsContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onBgCheckEnabled(enabled)
-                            }
-                        },
-                    )
-                }
-                if (bgCheckEnabled) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Skip checks on metered networks",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = bgCheckWifiOnly,
-                            onCheckedChange = onBgCheckWifiOnly,
-                        )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Auto-update silently", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                when {
-                                    installMethod != "standard" -> "Install updates in background when ready"
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-                                        "Silently updates apps installed by Hume on Android 12+"
-                                    else -> "Requires Android 12+, Shizuku, or Root"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = bgAutoUpdate,
-                            enabled = installMethod != "standard" || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-                            onCheckedChange = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onBgAutoUpdate(it)
+                        SettingsRowDivider()
+                        SettingsRow(
+                            title = "Reduce blur",
+                            subtitle = "Use solid surfaces for smoother performance",
+                            trailing = {
+                                HumeSwitch(
+                                    checked = reduceBlur,
+                                    onCheckedChange = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onReduceBlur(it)
+                                    },
+                                )
                             },
                         )
                     }
-                    Text(
-                        "Check interval",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(6, 12, 24).forEach { hrs ->
-                            FilterChip(
-                                selected = bgCheckHours == hrs,
-                                onClick = { onBgCheckHours(hrs) },
-                                label = { Text("${hrs}h", maxLines = 1, softWrap = false) },
-                            )
-                        }
-                    }
-                }
-            }
 
-            SectionHeader("Installer")
-            InfoCard {
-                Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "standard" to "Standard",
-                            "shizuku" to "Shizuku",
-                            "root" to "Root",
-                        ).forEach { (key, label) ->
-                            FilterChip(
-                                selected = installMethod == key,
-                                onClick = {
-                                    shizukuAvailable = ApkInstaller.isShizukuAvailable()
-                                    shizukuGranted = ApkInstaller.isShizukuGranted()
-                                    onInstallMethod(key)
-                                },
-                                label = { Text(label, maxLines = 1, softWrap = false) },
+                    SettingsGroup(header = "Storage") {
+                        StorageRow("Image cache", imageBytes) {
+                            settingsScope.launch(Dispatchers.IO) {
+                                ImageCache.clear()
+                                withContext(Dispatchers.Main) { tick++ }
+                            }
+                        }
+                        SettingsRowDivider()
+                        StorageRow("Downloaded APKs", apkBytes) {
+                            settingsScope.launch(Dispatchers.IO) {
+                                ApkInstaller.clearCache(cacheDir)
+                                withContext(Dispatchers.Main) { tick++ }
+                            }
+                        }
+                        SettingsRowDivider()
+                        SettingsRow(
+                            title = "Auto-delete after install",
+                            subtitle = "Remove downloaded APKs once installed",
+                            trailing = {
+                                HumeSwitch(
+                                    checked = autoDeleteApk,
+                                    onCheckedChange = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onAutoDeleteApk(it)
+                                    },
+                                )
+                            },
+                        )
+                    }
+
+                    SettingsGroup(header = "Updates") {
+                        SettingsRow(
+                            title = "Include pre-releases",
+                            subtitle = "Allow beta and RC builds for all apps",
+                            trailing = {
+                                HumeSwitch(
+                                    checked = includePrereleases,
+                                    onCheckedChange = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onIncludePrereleases(it)
+                                    },
+                                )
+                            },
+                        )
+                        SettingsRowDivider()
+                        SettingsRow(
+                            title = "Background update checks",
+                            subtitle = "Notify when installed apps have updates",
+                            trailing = {
+                                HumeSwitch(
+                                    checked = bgCheckEnabled,
+                                    onCheckedChange = { enabled ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(settingsContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            onBgCheckEnabled(enabled)
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                        if (bgCheckEnabled) {
+                            SettingsRowDivider()
+                            SettingsRow(
+                                title = "Wi-Fi only",
+                                subtitle = "Skip checks on metered networks",
+                                trailing = { HumeSwitch(checked = bgCheckWifiOnly, onCheckedChange = onBgCheckWifiOnly) },
                             )
+                            SettingsRowDivider()
+                            SettingsRow(
+                                title = "Auto-update silently",
+                                subtitle = when {
+                                    installMethod != "standard" -> "Install updates in background when ready"
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "Silently updates apps installed by Hume on Android 12+"
+                                    else -> "Requires Android 12+, Shizuku, or Root"
+                                },
+                                trailing = {
+                                    HumeSwitch(
+                                        checked = bgAutoUpdate,
+                                        enabled = installMethod != "standard" || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                                        onCheckedChange = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onBgAutoUpdate(it)
+                                        },
+                                    )
+                                },
+                            )
+                            SettingsRowDivider()
+                            Column(Modifier.padding(horizontal = SettingsRowInset, vertical = 12.dp)) {
+                                Text("Check interval", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(6, 12, 24).forEach { hrs ->
+                                        FilterChip(
+                                            selected = bgCheckHours == hrs,
+                                            onClick = { onBgCheckHours(hrs) },
+                                            label = { Text("${hrs}h", maxLines = 1, softWrap = false) },
+                                            shape = CircleShape,
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = cs.primary,
+                                                selectedLabelColor = cs.onPrimary,
+                                                containerColor = cs.surfaceContainerHighest,
+                                                labelColor = cs.onBackground,
+                                            ),
+                                            border = null,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    Text(
-                        when (installMethod) {
-                            "shizuku" -> when {
-                                shizukuGranted -> "Shizuku connected for silent updates."
-                                shizukuAvailable -> "Shizuku running — grant permission to enable silent installs."
-                                else -> "Start Shizuku to install updates without prompts."
+
+                    SettingsGroup(header = "Installer") {
+                        Column(Modifier.padding(horizontal = SettingsRowInset, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("standard" to "Standard", "shizuku" to "Shizuku", "root" to "Root").forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = installMethod == key,
+                                        onClick = {
+                                            shizukuAvailable = ApkInstaller.isShizukuAvailable()
+                                            shizukuGranted = ApkInstaller.isShizukuGranted()
+                                            onInstallMethod(key)
+                                        },
+                                        label = { Text(label, maxLines = 1, softWrap = false) },
+                                        shape = CircleShape,
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = cs.primary,
+                                            selectedLabelColor = cs.onPrimary,
+                                            containerColor = cs.surfaceContainerHighest,
+                                            labelColor = cs.onBackground,
+                                        ),
+                                        border = null,
+                                    )
+                                }
                             }
-                            "root" -> "Uses su + pm install for silent updates."
-                            else -> "Uses Android's standard package installer."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (installMethod == "shizuku" && !shizukuGranted) {
-                        var shizukuStatus by remember { mutableStateOf<String?>(null) }
-                        if (shizukuAvailable) {
-                            FilledTonalButton(
-                                onClick = {
-                                    val sent = ApkInstaller.requestShizukuPermission()
-                                    shizukuAvailable = ApkInstaller.isShizukuAvailable()
-                                    shizukuGranted = ApkInstaller.isShizukuGranted()
-                                    shizukuStatus = if (!sent) "Shizuku is unavailable or outdated." else null
-                                },
-                                shapes = ButtonDefaults.shapes(),
-                            ) { Text("Grant Shizuku permission") }
-                        }
-                        shizukuStatus?.let {
                             Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-            }
-
-            SectionHeader("Backup")
-            InfoCard {
-                Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Export or restore custom repos, saved apps, filters, pins, and settings as JSON (excludes GitHub token).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = { exportLauncher.launch("hume-backup.json") },
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Export") }
-                        FilledTonalButton(
-                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Import") }
-                    }
-                    backupStatus?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-            }
-
-            SectionHeader("GitHub")
-            InfoCard {
-                Column(Modifier.padding(vertical = 12.dp)) {
-                    Text(
-                        "Personal access token (optional)",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "Raises GitHub release checks from 60 to 5,000 requests/hour.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    var tokenStatus by remember { mutableStateOf<String?>(null) }
-                    OutlinedTextField(
-                        value = tokenDraft,
-                        onValueChange = {
-                            tokenDraft = it
-                            tokenStatus = null
-                        },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        placeholder = { Text("ghp_…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            tokenStatus.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row {
-                            if (tokenDraft.isNotEmpty() || githubToken.isNotEmpty()) {
-                                TextButton(onClick = {
-                                    tokenDraft = ""
-                                    onGithubToken("")
-                                    tokenStatus = "Token cleared"
-                                }) { Text("Clear") }
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    val trimmed = tokenDraft.trim()
-                                    tokenDraft = trimmed
-                                    onGithubToken(trimmed)
-                                    tokenStatus = if (trimmed.isEmpty()) "Token cleared" else "Token saved"
+                                when (installMethod) {
+                                    "shizuku" -> when {
+                                        shizukuGranted -> "Shizuku connected for silent updates."
+                                        shizukuAvailable -> "Shizuku running — grant permission to enable silent installs."
+                                        else -> "Start Shizuku to install updates without prompts."
+                                    }
+                                    "root" -> "Uses su + pm install for silent updates."
+                                    else -> "Uses Android's standard package installer."
                                 },
-                                enabled = tokenDraft.trim() != githubToken,
-                                shapes = ButtonDefaults.shapes(),
-                            ) { Text("Save") }
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            if (installMethod == "shizuku" && !shizukuGranted) {
+                                var shizukuStatus by remember { mutableStateOf<String?>(null) }
+                                if (shizukuAvailable) {
+                                    Button(
+                                        onClick = {
+                                            val sent = ApkInstaller.requestShizukuPermission()
+                                            shizukuAvailable = ApkInstaller.isShizukuAvailable()
+                                            shizukuGranted = ApkInstaller.isShizukuGranted()
+                                            shizukuStatus = if (!sent) "Shizuku is unavailable or outdated." else null
+                                        },
+                                        shape = CircleShape,
+                                    ) { Text("Grant Shizuku permission") }
+                                }
+                                shizukuStatus?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsGroup(header = "Backup") {
+                        Column(Modifier.padding(horizontal = SettingsRowInset, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Export or restore custom repos, saved apps, filters, pins, and settings as JSON (excludes GitHub token).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { exportLauncher.launch("hume-backup.json") }, shape = CircleShape) { Text("Export") }
+                                Button(onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) }, shape = CircleShape) { Text("Import") }
+                            }
+                            backupStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onBackground) }
+                        }
+                    }
+
+                    SettingsGroup(header = "GitHub") {
+                        Column(Modifier.padding(horizontal = SettingsRowInset, vertical = 12.dp)) {
+                            Text("Personal access token (optional)", style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
+                            Text("Raises GitHub release checks from 60 to 5,000 requests/hour.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Spacer(Modifier.height(10.dp))
+                            var tokenStatus by remember { mutableStateOf<String?>(null) }
+                            OutlinedTextField(
+                                value = tokenDraft,
+                                onValueChange = { tokenDraft = it; tokenStatus = null },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                placeholder = { Text("ghp_…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(tokenStatus.orEmpty(), style = MaterialTheme.typography.bodySmall, color = cs.onBackground)
+                                Row {
+                                    if (tokenDraft.isNotEmpty() || githubToken.isNotEmpty()) {
+                                        TextButton(onClick = { tokenDraft = ""; onGithubToken(""); tokenStatus = "Token cleared" }) { Text("Clear") }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val trimmed = tokenDraft.trim()
+                                            tokenDraft = trimmed
+                                            onGithubToken(trimmed)
+                                            tokenStatus = if (trimmed.isEmpty()) "Token cleared" else "Token saved"
+                                        },
+                                        enabled = tokenDraft.trim() != githubToken,
+                                        shape = CircleShape,
+                                    ) { Text("Save") }
+                                }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = onRefreshIndex,
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 20.dp).height(50.dp),
+                    ) {
+                        Text("Check for updates", style = MaterialTheme.typography.titleMedium)
+                    }
+
+                    SettingsGroup(
+                        header = "About & compliance",
+                        footer = "Open-source catalog with F-Droid metadata. APKs download directly from upstream GitHub, GitLab & Codeberg releases.",
+                    ) {
+                        Box(Modifier.padding(horizontal = SettingsRowInset)) {
+                            LinkRow(
+                                "Request app removal",
+                                "https://github.com/sidhant947/Hume/issues/new?title=App+Removal+Request",
+                            ) {
+                                openUrl(settingsContext, "https://github.com/sidhant947/Hume/issues/new?title=App+Removal+Request")
+                            }
+                        }
+                        SettingsRowDivider()
+                        Box(Modifier.padding(horizontal = SettingsRowInset)) {
+                            LinkRow("Hume on GitHub", "https://github.com/sidhant947/Hume") {
+                                openUrl(settingsContext, "https://github.com/sidhant947/Hume")
+                            }
                         }
                     }
                 }
             }
-
-            Button(
-                onClick = onRefreshIndex,
-                shapes = ButtonDefaults.shapes(),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 20.dp).height(52.dp),
-            ) {
-                Text("Check for updates", style = MaterialTheme.typography.titleMedium)
-            }
-
-            SectionHeader("About & compliance")
-            InfoCard {
-                Text(
-                    "Open-source catalog with F-Droid metadata. APKs download directly from upstream GitHub, GitLab & Codeberg releases.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                LinkRow(
-                    "Request app removal",
-                    "https://github.com/sidhant947/Hume/issues/new?title=App+Removal+Request",
-                ) {
-                    openUrl(settingsContext, "https://github.com/sidhant947/Hume/issues/new?title=App+Removal+Request")
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                LinkRow(
-                    "Hume on GitHub",
-                    "https://github.com/sidhant947/Hume",
-                ) {
-                    openUrl(settingsContext, "https://github.com/sidhant947/Hume")
-                }
-            }
-        }
+            HumeTopBar(
+                hazeState = hazeState,
+                onBack = onBack,
+                title = {},
+            )
         }
     }
 }
@@ -567,21 +501,20 @@ internal fun SettingsScreen(
 @Composable
 private fun StorageRow(label: String, bytes: Long, onClear: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = SettingsRowInset, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onBackground)
             Text(
                 if (bytes > 0) formatSize(bytes) else "Empty",
                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        TextButton(onClick = onClear, enabled = bytes > 0, shapes = ButtonDefaults.shapes()) { Text("Clear") }
+        TextButton(onClick = onClear, enabled = bytes > 0) { Text("Clear") }
     }
 }
-
 
 @Composable
 internal fun AddRepoDialog(
@@ -591,6 +524,7 @@ internal fun AddRepoDialog(
     onDismiss: () -> Unit,
     onAdded: (App) -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -598,22 +532,20 @@ internal fun AddRepoDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        shape = RoundedCornerShape(28.dp),
-        title = { Text("Add repository", style = MaterialTheme.typography.headlineSmallEmphasized) },
+        containerColor = cs.surfaceVariant,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("Add repository", style = MaterialTheme.typography.headlineMedium) },
         text = {
             Column {
                 Text(
                     "Track any GitHub, GitLab, or Codeberg repo that publishes APK releases.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = cs.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = urlInput,
-                    onValueChange = {
-                        urlInput = it
-                        errorText = null
-                    },
+                    onValueChange = { urlInput = it; errorText = null },
                     singleLine = true,
                     enabled = !busy,
                     placeholder = { Text("https://github.com/owner/repo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -621,14 +553,14 @@ internal fun AddRepoDialog(
                 )
                 errorText?.let {
                     Spacer(Modifier.height(8.dp))
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = cs.error)
                 }
             }
         },
         confirmButton = {
             Button(
                 enabled = !busy && urlInput.isNotBlank(),
-                shapes = ButtonDefaults.shapes(),
+                shape = CircleShape,
                 onClick = {
                     val trimmed = urlInput.trim()
                     val ref = SourceResolver.parseRepo(trimmed)
@@ -682,8 +614,7 @@ internal fun AddRepoDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
         },
     )
 }
-

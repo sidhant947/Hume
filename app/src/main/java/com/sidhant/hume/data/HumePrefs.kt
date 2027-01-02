@@ -6,6 +6,7 @@ import org.json.JSONObject
 
 data class HumeBackupData(
     val themeMode: String,
+    val reduceBlur: Boolean = false,
     val autoDeleteApk: Boolean,
     val includePrereleases: Boolean,
     val installMethod: String,
@@ -182,6 +183,7 @@ object HumePrefs {
 
     fun loadBackup(prefs: SharedPreferences): HumeBackupData = HumeBackupData(
         themeMode = prefs.getString("theme", "system") ?: "system",
+        reduceBlur = prefs.getBoolean("reduce_blur", false),
         autoDeleteApk = prefs.getBoolean("auto_delete_apk", true),
         includePrereleases = prefs.getBoolean("include_prereleases", false),
         installMethod = prefs.getString("install_method", "standard") ?: "standard",
@@ -205,6 +207,7 @@ object HumePrefs {
         return JSONObject().apply {
             put("version", 1)
             put("themeMode", data.themeMode)
+            put("reduceBlur", data.reduceBlur)
             put("autoDeleteApk", data.autoDeleteApk)
             put("includePrereleases", data.includePrereleases)
             put("installMethod", data.installMethod)
@@ -227,7 +230,9 @@ object HumePrefs {
     fun importBackupJson(prefs: SharedPreferences, rawJson: String): Result<HumeBackupData> = runCatching {
         val obj = JSONObject(rawJson)
         val theme = obj.optString("themeMode", prefs.getString("theme", "system") ?: "system")
-            .takeIf { it in setOf("system", "light", "dark", "amoled") } ?: "system"
+            .let { if (it == "amoled") "dark" else it }
+            .takeIf { it in setOf("system", "light", "dark") } ?: "system"
+        val reduceBlur = obj.optBoolean("reduceBlur", prefs.getBoolean("reduce_blur", false))
         val autoDelete = obj.optBoolean("autoDeleteApk", prefs.getBoolean("auto_delete_apk", true))
         val includePre = obj.optBoolean("includePrereleases", prefs.getBoolean("include_prereleases", false))
         val installMethod = obj.optString("installMethod", prefs.getString("install_method", "standard") ?: "standard")
@@ -267,6 +272,7 @@ object HumePrefs {
 
         prefs.edit()
             .putString("theme", theme)
+            .putBoolean("reduce_blur", reduceBlur)
             .putBoolean("auto_delete_apk", autoDelete)
             .putBoolean("include_prereleases", includePre)
             .putString("install_method", installMethod)
@@ -287,6 +293,7 @@ object HumePrefs {
 
         HumeBackupData(
             themeMode = theme,
+            reduceBlur = reduceBlur,
             autoDeleteApk = autoDelete,
             includePrereleases = includePre,
             installMethod = installMethod,

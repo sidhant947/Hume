@@ -1,10 +1,12 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.sidhant.hume.ui
 
 import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,32 +25,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,15 +53,16 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sidhant.hume.data.ApkAsset
 import com.sidhant.hume.data.ApkInspector
 import com.sidhant.hume.data.ApkReport
-import com.sidhant.hume.data.App
 import com.sidhant.hume.data.AppVersion
-
+import com.sidhant.hume.ui.components.HumeSwitch
+import java.util.Locale
 
 @Composable
 internal fun VersionPickerSheet(
@@ -79,20 +73,21 @@ internal fun VersionPickerSheet(
     onTogglePin: (String) -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val cs = MaterialTheme.colorScheme
     var expandedIdx by remember { mutableIntStateOf(0) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = cs.surface,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
         ) {
-            Text("Versions & assets", style = MaterialTheme.typography.titleLargeEmphasized)
+            Text("Versions & assets", style = MaterialTheme.typography.headlineMedium, color = cs.onBackground)
             Spacer(Modifier.height(12.dp))
             Column(
                 Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
@@ -101,52 +96,23 @@ internal fun VersionPickerSheet(
                 versions.forEachIndexed { idx, v ->
                     val isPinned = pinnedVersion == v.versionName
                     val isExpanded = expandedIdx == idx
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
                             Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { expandedIdx = if (isExpanded) -1 else idx },
+                                Modifier.fillMaxWidth().clickable { expandedIdx = if (isExpanded) -1 else idx },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            "v${v.versionName.removePrefix("v")}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("v${v.versionName.removePrefix("v")}", style = MaterialTheme.typography.titleMedium, color = cs.onBackground, maxLines = 1)
                                         if (v.prerelease) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                            ) {
-                                                Text(
-                                                    "Pre",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
+                                            Box(Modifier.background(cs.surfaceContainerHighest, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                                Text("Pre", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                                             }
                                         }
                                         if (isPinned) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                            ) {
-                                                Text(
-                                                    "Pinned",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
+                                            Box(Modifier.background(cs.primary, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                                                Text("Pinned", style = MaterialTheme.typography.labelSmall, color = cs.onPrimary)
                                             }
                                         }
                                     }
@@ -156,27 +122,25 @@ internal fun VersionPickerSheet(
                                         if (v.assets.size > 1) "${v.assets.size} APKs" else null,
                                     ).joinToString(" · ")
                                     if (meta.isNotEmpty()) {
-                                        Text(
-                                            meta,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Text(meta, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                                     }
                                 }
                                 TextButton(onClick = { onTogglePin(v.versionName) }) {
                                     Text(if (isPinned) "Unpin" else "Pin")
                                 }
-                                FilledTonalButton(
-                                    onClick = { onInstallVersion(v) },
-                                    shapes = ButtonDefaults.shapes(),
-                                    contentPadding = ButtonDefaults.SmallContentPadding,
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(cs.primary)
+                                        .clickable { onInstallVersion(v) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    Text("Install")
+                                    Text("Install", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.W700), color = cs.onPrimary)
                                 }
                             }
                             if (isExpanded && v.assets.size > 1) {
                                 Spacer(Modifier.height(10.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                HorizontalDivider(thickness = 0.5.dp, color = cs.outline)
                                 Spacer(Modifier.height(8.dp))
                                 v.assets.forEach { asset ->
                                     Row(
@@ -184,38 +148,18 @@ internal fun VersionPickerSheet(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable {
-                                                onInstallVersion(
-                                                    v.copy(
-                                                        apkUrl = asset.url,
-                                                        size = asset.size,
-                                                        assets = listOf(asset),
-                                                    ),
-                                                )
+                                                onInstallVersion(v.copy(apkUrl = asset.url, size = asset.size, assets = listOf(asset)))
                                             }
                                             .padding(vertical = 8.dp, horizontal = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(
-                                                asset.name,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            Text(asset.name, style = MaterialTheme.typography.bodySmall, color = cs.onBackground, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             if (asset.size > 0) {
-                                                Text(
-                                                    formatSize(asset.size),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                                                Text(formatSize(asset.size), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                                             }
                                         }
-                                        Text(
-                                            "Install",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(start = 10.dp),
-                                        )
+                                        Text("Install", style = MaterialTheme.typography.labelMedium, color = cs.onBackground, modifier = Modifier.padding(start = 10.dp))
                                     }
                                 }
                             }
@@ -246,6 +190,7 @@ internal fun AppOptionsSheet(
     onPinnedCert: (String?) -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
+    val cs = MaterialTheme.colorScheme
     var filterDraft by remember(apkFilterRegex) { mutableStateOf(apkFilterRegex) }
     var titleFilterDraft by remember(releaseTitleRegex) { mutableStateOf(releaseTitleRegex) }
     var certDraft by remember(pinnedCert) { mutableStateOf(pinnedCert) }
@@ -265,37 +210,30 @@ internal fun AppOptionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = cs.surface,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("App options", style = MaterialTheme.typography.titleLargeEmphasized)
+            Text("App options", style = MaterialTheme.typography.headlineMedium, color = cs.onBackground)
 
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Include pre-releases", style = MaterialTheme.typography.bodyMedium)
+                        Text("Include pre-releases", style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
                         Text(
                             if (globalIncludePrereleases) "Enabled globally in Settings" else "Show beta and RC tags for this app",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = cs.onSurfaceVariant,
                         )
                     }
-                    Switch(
+                    HumeSwitch(
                         checked = globalIncludePrereleases || appIncludePrereleases,
                         enabled = !globalIncludePrereleases,
                         onCheckedChange = onAppIncludePrereleases,
@@ -303,40 +241,26 @@ internal fun AppOptionsSheet(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Pin version", style = MaterialTheme.typography.bodyMedium)
+                        Text("Pin version", style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
                         Text(
-                            activePinnedVersion?.let { "Pinned at v$it (updates skipped)" }
-                                ?: "Skip update checks for this app",
+                            activePinnedVersion?.let { "Pinned at v$it (updates skipped)" } ?: "Skip update checks for this app",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = cs.onSurfaceVariant,
                         )
                     }
-                    Switch(
+                    HumeSwitch(
                         checked = activePinnedVersion != null,
-                        onCheckedChange = { checked ->
-                            onPinnedVersion(if (checked) pinCandidate ?: "pinned" else null)
-                        },
+                        onCheckedChange = { checked -> onPinnedVersion(if (checked) pinCandidate ?: "pinned" else null) },
                     )
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("APK filename filter (regex)", style = MaterialTheme.typography.bodyMedium)
+                    Text("APK filename filter (regex)", style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
                     Text(
                         when {
                             regexInvalid -> "Invalid regular expression"
@@ -344,7 +268,7 @@ internal fun AppOptionsSheet(
                             else -> "Example: libre|arm64"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (regexInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (regexInvalid) cs.error else cs.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = filterDraft,
@@ -356,32 +280,22 @@ internal fun AppOptionsSheet(
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (apkFilterRegex.isNotBlank() || filterDraft.isNotBlank()) {
-                            TextButton(onClick = {
-                                filterDraft = ""
-                                onApkFilterRegex(null)
-                            }) { Text("Clear") }
+                            TextButton(onClick = { filterDraft = ""; onApkFilterRegex(null) }) { Text("Clear") }
                         }
-                        FilledTonalButton(
-                            enabled = !regexInvalid && filterDraft.trim() != apkFilterRegex,
-                            onClick = { onApkFilterRegex(filterDraft.trim().ifEmpty { null }) },
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Save") }
+                        Button(enabled = !regexInvalid && filterDraft.trim() != apkFilterRegex, onClick = { onApkFilterRegex(filterDraft.trim().ifEmpty { null }) }, shape = CircleShape) {
+                            Text("Save")
+                        }
                     }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Release title filter (regex)", style = MaterialTheme.typography.bodyMedium)
+                    Text("Release title filter (regex)", style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
                     Text(
-                        if (titleRegexInvalid) "Invalid regular expression"
-                        else "Matches release title or tag. Example: ^Release",
+                        if (titleRegexInvalid) "Invalid regular expression" else "Matches release title or tag. Example: ^Release",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (titleRegexInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (titleRegexInvalid) cs.error else cs.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = titleFilterDraft,
@@ -393,32 +307,19 @@ internal fun AppOptionsSheet(
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (releaseTitleRegex.isNotBlank() || titleFilterDraft.isNotBlank()) {
-                            TextButton(onClick = {
-                                titleFilterDraft = ""
-                                onReleaseTitleRegex(null)
-                            }) { Text("Clear") }
+                            TextButton(onClick = { titleFilterDraft = ""; onReleaseTitleRegex(null) }) { Text("Clear") }
                         }
-                        FilledTonalButton(
-                            enabled = !titleRegexInvalid && titleFilterDraft.trim() != releaseTitleRegex,
-                            onClick = { onReleaseTitleRegex(titleFilterDraft.trim().ifEmpty { null }) },
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Save") }
+                        Button(enabled = !titleRegexInvalid && titleFilterDraft.trim() != releaseTitleRegex, onClick = { onReleaseTitleRegex(titleFilterDraft.trim().ifEmpty { null }) }, shape = CircleShape) {
+                            Text("Save")
+                        }
                     }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            Surface(shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pinned signing certificate (SHA-256)", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Block installs unless the APK matches this signer hash.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text("Pinned signing certificate (SHA-256)", style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
+                    Text("Block installs unless the APK matches this signer hash.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     OutlinedTextField(
                         value = certDraft,
                         onValueChange = { certDraft = it },
@@ -426,27 +327,16 @@ internal fun AppOptionsSheet(
                         placeholder = { Text("AA:BB:CC:…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (detectedCert != null) {
-                            TextButton(onClick = {
-                                certDraft = detectedCert
-                                onPinnedCert(detectedCert)
-                            }) { Text("Use current") }
+                            TextButton(onClick = { certDraft = detectedCert; onPinnedCert(detectedCert) }) { Text("Use current") }
                         }
                         if (pinnedCert.isNotBlank() || certDraft.isNotBlank()) {
-                            TextButton(onClick = {
-                                certDraft = ""
-                                onPinnedCert(null)
-                            }) { Text("Clear") }
+                            TextButton(onClick = { certDraft = ""; onPinnedCert(null) }) { Text("Clear") }
                         }
-                        FilledTonalButton(
-                            enabled = ApkInspector.normalizeCertHash(certDraft) != pinnedCert,
-                            onClick = { onPinnedCert(certDraft.trim().ifEmpty { null }) },
-                            shapes = ButtonDefaults.shapes(),
-                        ) { Text("Save") }
+                        Button(enabled = ApkInspector.normalizeCertHash(certDraft) != pinnedCert, onClick = { onPinnedCert(certDraft.trim().ifEmpty { null }) }, shape = CircleShape) {
+                            Text("Save")
+                        }
                     }
                 }
             }
@@ -480,111 +370,54 @@ internal fun ApkInspectSheet(
     @Composable
     fun SheetSectionTitle(title: String, trailing: String? = null) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 4.dp, top = 22.dp, bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 22.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                title,
-                style = ty.titleSmallEmphasized,
-                color = cs.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            trailing?.let {
-                Text(
-                    it,
-                    style = ty.labelMedium,
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
+            Text(title.uppercase(Locale.ROOT), style = ty.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            trailing?.let { Text(it, style = ty.labelSmall, color = cs.onSurfaceVariant, maxLines = 1) }
         }
     }
 
     @Composable
-    fun MetricRow(
-        label: String,
-        value: String,
-        sub: String? = null,
-        warn: Boolean = false,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    fun MetricRow(label: String, value: String, sub: String? = null, warn: Boolean = false) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    label,
-                    style = ty.bodyMedium,
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                sub?.let {
-                    Text(
-                        it,
-                        style = ty.bodySmall,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(label, style = ty.bodyLarge, color = cs.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                sub?.let { Text(it, style = ty.bodySmall, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
             Spacer(Modifier.width(16.dp))
-            Text(
-                value,
-                style = ty.labelLarge,
-                color = if (warn) cs.error else cs.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 160.dp),
-            )
+            Text(value, style = ty.labelLarge, color = if (warn) cs.error else cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = cs.surface) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 36.dp),
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 36.dp),
         ) {
-            Text("APK Inspector", style = ty.headlineSmallEmphasized)
+            Text("APK Inspector", style = ty.headlineLarge, color = cs.onBackground)
             Spacer(Modifier.height(14.dp))
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = if (hasWarnings) cs.errorContainer else cs.primaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                color = if (hasWarnings) cs.errorContainer else cs.surfaceVariant,
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
+                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Icon(
                         if (hasWarnings) Icons.Default.Warning else Icons.Default.Check,
                         contentDescription = null,
-                        tint = if (hasWarnings) cs.onErrorContainer else cs.onPrimaryContainer,
-                        modifier = Modifier.size(26.dp),
+                        tint = if (hasWarnings) cs.onErrorContainer else cs.onBackground,
+                        modifier = Modifier.size(24.dp),
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
                             if (hasWarnings) "Review before installing" else "Looks clean",
-                            style = ty.titleMediumEmphasized,
-                            color = if (hasWarnings) cs.onErrorContainer else cs.onPrimaryContainer,
+                            style = ty.titleMedium,
+                            color = if (hasWarnings) cs.onErrorContainer else cs.onBackground,
                         )
                         val summaryParts = buildList {
-                            add(
-                                if (report.trackers.isEmpty()) "No trackers"
-                                else "${report.trackers.size} tracker${if (report.trackers.size == 1) "" else "s"}",
-                            )
+                            add(if (report.trackers.isEmpty()) "No trackers" else "${report.trackers.size} tracker${if (report.trackers.size == 1) "" else "s"}")
                             when (report.signatureMatchesInstalled) {
                                 true -> add("Signature verified")
                                 false -> add("Signature mismatch")
@@ -595,7 +428,7 @@ internal fun ApkInspectSheet(
                         Text(
                             summaryParts.joinToString(" · "),
                             style = ty.bodySmall,
-                            color = (if (hasWarnings) cs.onErrorContainer else cs.onPrimaryContainer).copy(alpha = 0.85f),
+                            color = if (hasWarnings) cs.onErrorContainer else cs.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -604,164 +437,82 @@ internal fun ApkInspectSheet(
             }
 
             Spacer(Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PermissionChip("Target Android ${ApkInspector.androidVersionLabel(report.targetSdk)}")
                 PermissionChip(if (report.abis.isEmpty()) "Universal" else report.abis.joinToString(" · ") { ApkInspector.shortAbi(it) })
                 report.frameworks.forEach { PermissionChip(it) }
-                report.is16KbAligned?.let { ok ->
-                    PermissionChip(if (ok) "16 KB aligned" else "Not 16 KB aligned")
-                }
+                report.is16KbAligned?.let { ok -> PermissionChip(if (ok) "16 KB aligned" else "Not 16 KB aligned") }
             }
 
             SheetSectionTitle("Compatibility & Build")
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainerHigh,
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MetricRow(
-                        label = "Minimum OS",
-                        value = "Android ${ApkInspector.androidVersionLabel(report.minSdk)}",
-                        sub = if (report.minSdk > sdk) "Requires API ${report.minSdk}; this device is API $sdk" else "API ${report.minSdk}",
-                        warn = report.minSdk > sdk,
-                    )
-                    MetricRow(
-                        label = "Target OS",
-                        value = "Android ${ApkInspector.androidVersionLabel(report.targetSdk)}",
-                        sub = "API ${report.targetSdk}" + if (report.compileSdk > 0) " · Compiled API ${report.compileSdk}" else "",
-                        warn = sdk >= 34 && report.targetSdk < 24,
-                    )
-                    MetricRow(
-                        label = "Architecture",
-                        value = if (report.abis.isEmpty()) "Any" else report.abis.joinToString { ApkInspector.shortAbi(it) },
-                        sub = when {
-                            report.abis.isEmpty() -> "No native binaries"
-                            report.compatibleWithDevice -> "Matches ${deviceAbis.filter { it in report.abis }.joinToString { ApkInspector.shortAbi(it) }}"
-                            else -> "Incompatible with this device"
-                        },
-                        warn = !report.compatibleWithDevice,
-                    )
+                    MetricRow("Minimum OS", "Android ${ApkInspector.androidVersionLabel(report.minSdk)}", if (report.minSdk > sdk) "Requires API ${report.minSdk}; this device is API $sdk" else "API ${report.minSdk}", report.minSdk > sdk)
+                    MetricRow("Target OS", "Android ${ApkInspector.androidVersionLabel(report.targetSdk)}", "API ${report.targetSdk}" + if (report.compileSdk > 0) " · Compiled API ${report.compileSdk}" else "", sdk >= 34 && report.targetSdk < 24)
+                    MetricRow("Architecture", if (report.abis.isEmpty()) "Any" else report.abis.joinToString { ApkInspector.shortAbi(it) }, when {
+                        report.abis.isEmpty() -> "No native binaries"
+                        report.compatibleWithDevice -> "Matches ${deviceAbis.filter { it in report.abis }.joinToString { ApkInspector.shortAbi(it) }}"
+                        else -> "Incompatible with this device"
+                    }, !report.compatibleWithDevice)
                     report.is16KbAligned?.let { ok ->
-                        MetricRow(
-                            label = "16 KB page size",
-                            value = if (ok) "Ready" else "${report.unaligned64BitLibs.size} unaligned",
-                            sub = if (ok) "64-bit libraries aligned" else report.unaligned64BitLibs.joinToString { it.fileName },
-                            warn = !ok,
-                        )
+                        MetricRow("16 KB page size", if (ok) "Ready" else "${report.unaligned64BitLibs.size} unaligned", if (ok) "64-bit libraries aligned" else report.unaligned64BitLibs.joinToString { it.fileName }, !ok)
                     }
-                    MetricRow(
-                        label = "DEX bytecode",
-                        value = "${report.dexCount} file${if (report.dexCount == 1) "" else "s"}",
-                        sub = "${"%,d".format(report.classCount)} classes" + if (report.frameworks.isNotEmpty()) " · ${report.frameworks.joinToString()}" else "",
-                    )
+                    MetricRow("DEX bytecode", "${report.dexCount} file${if (report.dexCount == 1) "" else "s"}", "${"%,d".format(report.classCount)} classes" + if (report.frameworks.isNotEmpty()) " · ${report.frameworks.joinToString()}" else "")
                     if (report.isDebuggable || report.isTestOnly) {
-                        MetricRow(
-                            label = "Build flags",
-                            value = listOfNotNull(
-                                if (report.isDebuggable) "Debuggable" else null,
-                                if (report.isTestOnly) "Test-only" else null,
-                            ).joinToString(" · "),
-                            warn = true,
-                        )
+                        MetricRow("Build flags", listOfNotNull(if (report.isDebuggable) "Debuggable" else null, if (report.isTestOnly) "Test-only" else null).joinToString(" · "), warn = true)
                     }
                 }
             }
 
             SheetSectionTitle("Trackers", "${report.trackers.size} found")
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainerHigh,
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (report.trackers.isEmpty()) {
-                        Text("No known tracker SDKs detected in DEX code.", style = ty.bodyMedium, color = cs.onSurface)
+                        Text("No known tracker SDKs detected in DEX code.", style = ty.bodyMedium, color = cs.onBackground)
                     } else {
                         report.trackers.forEach { (name, category) ->
-                            MetricRow(
-                                label = name,
-                                value = category,
-                                warn = category == "Advertising" || category == "Attribution",
-                            )
+                            MetricRow(name, category, warn = category == "Advertising" || category == "Attribution")
                         }
                     }
                 }
             }
 
             SheetSectionTitle("Permissions", "${report.permissions.size} total")
-            if (report.permissions.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = cs.surfaceContainerHigh,
-                ) {
-                    Text(
-                        "Requests no permissions.",
-                        style = ty.bodyMedium,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            } else {
-                val visiblePerms = if (showAllPerms) report.permissions else report.permissions.take(6)
-                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    visiblePerms.forEachIndexed { idx, p ->
-                        SegmentedListItem(
-                            shapes = ListItemDefaults.segmentedShapes(idx, visiblePerms.size),
-                            colors = ListItemDefaults.segmentedColors(containerColor = cs.surfaceContainerHigh),
-                            supportingContent = {
-                                Text(p.rawName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                            trailingContent = {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
+                if (report.permissions.isEmpty()) {
+                    Text("Requests no permissions.", style = ty.bodyMedium, modifier = Modifier.padding(16.dp))
+                } else {
+                    val visiblePerms = if (showAllPerms) report.permissions else report.permissions.take(6)
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        visiblePerms.forEachIndexed { idx, p ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.label, style = ty.bodyLarge, color = cs.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(p.rawName, style = ty.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                                 if (p.isNewInUpdate || p.isSensitive) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (p.isNewInUpdate) cs.errorContainer else cs.tertiaryContainer,
-                                    ) {
-                                        Text(
-                                            if (p.isNewInUpdate) "New" else "Sensitive",
-                                            style = ty.labelSmall,
-                                            color = if (p.isNewInUpdate) cs.onErrorContainer else cs.onTertiaryContainer,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.background(if (p.isNewInUpdate) cs.errorContainer else cs.surfaceContainerHighest, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        Text(if (p.isNewInUpdate) "New" else "Sensitive", style = ty.labelSmall, color = if (p.isNewInUpdate) cs.onErrorContainer else cs.onBackground)
                                     }
                                 }
-                            },
-                        ) {
-                            Text(
-                                p.label,
-                                style = ty.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            }
+                            if (idx < visiblePerms.lastIndex) HorizontalDivider(thickness = 0.5.dp, color = cs.outline)
                         }
                     }
                 }
-                if (report.permissions.size > 6) {
-                    TextButton(
-                        onClick = { showAllPerms = !showAllPerms },
-                        modifier = Modifier.padding(top = 4.dp),
-                    ) {
-                        Text(if (showAllPerms) "Show fewer" else "Show all ${report.permissions.size} permissions")
-                    }
+            }
+            if (report.permissions.size > 6) {
+                TextButton(onClick = { showAllPerms = !showAllPerms }, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(if (showAllPerms) "Show fewer" else "Show all ${report.permissions.size} permissions")
                 }
             }
 
             SheetSectionTitle("Components")
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainerHigh,
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     report.components.forEach { c ->
-                        MetricRow(
-                            label = c.label,
-                            value = "${c.totalCount}" + if (c.exportedCount > 0) " (${c.exportedCount} exported)" else "",
-                        )
+                        MetricRow(c.label, "${c.totalCount}" + if (c.exportedCount > 0) " (${c.exportedCount} exported)" else "")
                     }
                 }
             }
@@ -769,121 +520,56 @@ internal fun ApkInspectSheet(
             if (report.nativeLibs.isNotEmpty()) {
                 SheetSectionTitle("Native libraries", "${report.nativeLibs.size} total")
                 val visibleLibs = if (showAllLibs) report.nativeLibs else report.nativeLibs.take(6)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = cs.surfaceContainerHigh,
-                ) {
+                Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         visibleLibs.forEach { lib ->
-                            val unaligned = (lib.abi == "arm64-v8a" || lib.abi == "x86_64") &&
-                                lib.pageAlign != null && lib.pageAlign < 16_384L
-                            MetricRow(
-                                label = lib.fileName,
-                                value = "${ApkInspector.shortAbi(lib.abi)} · ${formatSize(lib.sizeBytes)}",
-                                sub = if (unaligned) "Not 16 KB aligned" else null,
-                                warn = unaligned,
-                            )
+                            val unaligned = (lib.abi == "arm64-v8a" || lib.abi == "x86_64") && lib.pageAlign != null && lib.pageAlign < 16_384L
+                            MetricRow(lib.fileName, "${ApkInspector.shortAbi(lib.abi)} · ${formatSize(lib.sizeBytes)}", if (unaligned) "Not 16 KB aligned" else null, unaligned)
                         }
                     }
                 }
                 if (report.nativeLibs.size > 6) {
-                    TextButton(
-                        onClick = { showAllLibs = !showAllLibs },
-                        modifier = Modifier.padding(top = 4.dp),
-                    ) {
+                    TextButton(onClick = { showAllLibs = !showAllLibs }, modifier = Modifier.padding(top = 4.dp)) {
                         Text(if (showAllLibs) "Show fewer" else "Show all ${report.nativeLibs.size} libraries")
                     }
                 }
             }
 
             SheetSectionTitle("Size breakdown", formatSize(report.fileSizeBytes))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainerHigh,
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
                 val total = report.sizeBreakdown.sumOf { it.second }.coerceAtLeast(1L)
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     report.sizeBreakdown.forEach { (group, bytes) ->
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             MetricRow(group, formatSize(bytes))
-                            LinearProgressIndicator(
-                                progress = { bytes.toFloat() / total },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                                drawStopIndicator = {},
-                            )
+                            LinearProgressIndicator(progress = { bytes.toFloat() / total }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = cs.primary, trackColor = cs.outline, drawStopIndicator = {})
                         }
                     }
                 }
             }
 
             SheetSectionTitle("Signature & Checksums")
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = cs.surfaceContainerHigh,
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = cs.surfaceVariant) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MetricRow(
-                        label = "Installed match",
-                        value = when (report.signatureMatchesInstalled) {
-                            true -> "Matches"
-                            false -> "Mismatch!"
-                            null -> "Not installed"
-                        },
-                        warn = report.signatureMatchesInstalled == false,
-                    )
-                    if (report.isDebugSigned) {
-                        MetricRow("Signing certificate", "Android Debug key", warn = true)
-                    }
+                    MetricRow("Installed match", when (report.signatureMatchesInstalled) { true -> "Matches"; false -> "Mismatch!"; null -> "Not installed" }, warn = report.signatureMatchesInstalled == false)
+                    if (report.isDebugSigned) MetricRow("Signing certificate", "Android Debug key", warn = true)
                     report.signerSha256?.let { sig ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Signer SHA-256", style = ty.labelMedium, color = cs.onSurfaceVariant)
                             TextButton(onClick = { clip.setText(AnnotatedString(sig)) }) { Text("Copy") }
                         }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = cs.surfaceContainerHighest,
-                        ) {
-                            Text(
-                                sig,
-                                style = ty.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
-                                color = cs.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp),
-                            )
+                        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = cs.surfaceContainerHighest) {
+                            Text(sig, style = ty.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp), color = cs.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                         }
                     }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("APK SHA-256", style = ty.labelMedium, color = cs.onSurfaceVariant)
                         TextButton(onClick = { clip.setText(AnnotatedString(report.apkSha256)) }) { Text("Copy") }
                     }
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = cs.surfaceContainerHighest,
-                    ) {
-                        Text(
-                            report.apkSha256,
-                            style = ty.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = cs.surfaceContainerHighest) {
+                        Text(report.apkSha256, style = ty.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp), color = cs.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                     }
-                    FilledTonalButton(
-                        onClick = { openUrl(context, "https://www.virustotal.com/gui/file/${report.apkSha256}") },
-                        shapes = ButtonDefaults.shapes(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    Button(onClick = { openUrl(context, "https://www.virustotal.com/gui/file/${report.apkSha256}") }, shape = CircleShape, modifier = Modifier.fillMaxWidth()) {
                         Text("Check on VirusTotal")
                     }
                 }
@@ -891,4 +577,3 @@ internal fun ApkInspectSheet(
         }
     }
 }
-

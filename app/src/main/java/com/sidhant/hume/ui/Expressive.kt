@@ -1,11 +1,10 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
-
 package com.sidhant.hume.ui
 
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -20,13 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,9 +37,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import com.sidhant.hume.data.ImageCache
@@ -58,8 +56,8 @@ import kotlin.math.roundToInt
 fun Modifier.expressivePress(interactionSource: MutableInteractionSource): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 600f),
         label = "press",
     )
     return graphicsLayer {
@@ -74,15 +72,14 @@ fun Modifier.reveal(index: Int = 0): Modifier {
     var done by rememberSaveable { mutableStateOf(false) }
     if (done) return this
     val p = remember { Animatable(0f) }
-    val spec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
     LaunchedEffect(Unit) {
-        delay(index.coerceIn(0, 8) * 35L)
-        p.animateTo(1f, spec)
+        delay(index.coerceIn(0, 8) * 24L)
+        p.animateTo(1f, spring(dampingRatio = 0.9f, stiffness = 420f))
         done = true
     }
     return graphicsLayer {
         alpha = p.value.coerceIn(0f, 1f)
-        translationY = (1f - p.value) * 24.dp.toPx()
+        translationY = (1f - p.value) * 14.dp.toPx()
     }
 }
 
@@ -91,7 +88,7 @@ fun ExpressiveSectionTitle(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    horizontalPadding: Dp = 16.dp,
     onMore: (() -> Unit)? = null,
 ) {
     Row(
@@ -99,34 +96,37 @@ fun ExpressiveSectionTitle(
             .fillMaxWidth()
             .padding(
                 start = horizontalPadding,
-                end = (horizontalPadding - 8.dp).coerceAtLeast(8.dp),
-                top = 20.dp,
-                bottom = 8.dp,
+                end = horizontalPadding,
+                top = 22.dp,
+                bottom = 10.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLargeEmphasized,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                onMore?.let {
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "See all $title",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp).padding(start = 2.dp),
+                    )
+                }
+            }
             subtitle?.let {
                 Text(
                     it,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        onMore?.let {
-            FilledTonalIconButton(onClick = it, shapes = IconButtonDefaults.shapes()) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "See all $title",
                 )
             }
         }
@@ -140,25 +140,25 @@ fun ExpressiveEmptyState(icon: ImageVector, title: String, body: String? = null,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.size(84.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.size(76.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     icon,
                     contentDescription = null,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(32.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text(title, style = MaterialTheme.typography.titleMediumEmphasized)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
         body?.let {
             Text(
                 it,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
@@ -176,35 +176,39 @@ fun AppRowTrailingStatus(
     val cs = MaterialTheme.colorScheme
     when (task) {
         is PackageTask.Downloading -> {
-            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                 val p = task.progress
                 if (p == null) {
-                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = cs.primary)
                 } else {
-                    CircularProgressIndicator(progress = { p }, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                    CircularProgressIndicator(progress = { p }, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = cs.primary)
                 }
             }
         }
         is PackageTask.Installing, PackageTask.Queued -> {
-            CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
+            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = cs.primary)
         }
         else -> {
             val (label, bg, fg) = when {
                 task is PackageTask.Failed && task.isConflict -> Triple("Conflict", cs.errorContainer, cs.onErrorContainer)
                 task is PackageTask.Failed -> Triple("Retry", cs.errorContainer, cs.onErrorContainer)
                 isCached && (installedCode == null || hasUpdate) -> Triple("Install", cs.primary, cs.onPrimary)
-                hasUpdate -> Triple("Update", cs.primaryContainer, cs.onPrimaryContainer)
-                installedCode != null -> Triple("Open", cs.secondaryContainer, cs.onSecondaryContainer)
-                else -> Triple("Get", cs.surfaceContainerHighest, cs.onSurfaceVariant)
+                hasUpdate -> Triple("Update", cs.primary, cs.onPrimary)
+                installedCode != null -> Triple("Open", cs.surfaceContainerHighest, cs.onBackground)
+                else -> Triple("Get", cs.surfaceContainerHighest, cs.onBackground)
             }
-            Surface(shape = CircleShape, color = bg) {
+            Box(
+                modifier = Modifier
+                    .background(bg, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
                     label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.W700),
                     color = fg,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
@@ -222,13 +226,10 @@ fun iconTonalPair(url: String?, fallbackBg: Color, fallbackFg: Color): Pair<Colo
     }
     val base = dominant ?: return fallbackBg to fallbackFg
     val hsl = FloatArray(3).also { ColorUtils.colorToHSL(base.toArgb(), it) }
-    val light = MaterialTheme.colorScheme.isLightColorScheme
-    return Color.hsl(hsl[0], (hsl[1] * 0.7f).coerceAtMost(0.75f), if (light) 0.88f else 0.24f) to
-        Color.hsl(hsl[0], hsl[1].coerceAtMost(0.8f), if (light) 0.28f else 0.86f)
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    return Color.hsl(hsl[0], (hsl[1] * 0.65f).coerceAtMost(0.68f), if (light) 0.90f else 0.18f) to
+        Color.hsl(hsl[0], hsl[1].coerceAtMost(0.75f), if (light) 0.25f else 0.86f)
 }
-
-private val ColorScheme.isLightColorScheme: Boolean
-    get() = (0.299f * background.red + 0.587f * background.green + 0.114f * background.blue) > 0.5f
 
 private fun dominantHueColor(bmp: Bitmap): Color? {
     val bins = IntArray(24)

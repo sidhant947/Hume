@@ -1,21 +1,17 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-
 package com.sidhant.hume.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,20 +32,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -62,26 +54,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sidhant.hume.data.App
-import com.sidhant.hume.data.PackageTask
-import com.sidhant.hume.ui.ExpressiveEmptyState
-import com.sidhant.hume.ui.HumeTopBar
-import com.sidhant.hume.ui.expressivePress
-import com.sidhant.hume.ui.reveal
+import com.sidhant.hume.ui.components.LocalAppHazeState
+import com.sidhant.hume.ui.components.humeGlass
+import com.sidhant.hume.ui.components.optionalHazeSource
+import com.sidhant.hume.ui.components.thumbnailBorder
+import com.sidhant.hume.ui.components.topBarContentPadding
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
 
 @Composable
 internal fun CategoriesTab(
     apps: List<App>,
     horizontalMargin: Dp = 16.dp,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     onOpenCategory: (String) -> Unit,
 ) {
     val categories by produceState(emptyList<Triple<String, Int, List<String>>>(), apps) {
@@ -113,17 +107,31 @@ internal fun CategoriesTab(
     if (categories.isEmpty()) return
     val hero = categories.first()
     val rest = categories.drop(1)
-    val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
+    val cs = MaterialTheme.colorScheme
+    val startPad = contentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr)
 
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(start = startPad), contentAlignment = Alignment.TopCenter) {
         val columns = if (maxWidth >= 840.dp) 3 else 2
         val rows = remember(rest, columns) { rest.chunked(columns) }
         LazyColumn(
             Modifier.fillMaxSize().widthIn(max = 960.dp),
-            contentPadding = PaddingValues(horizontal = horizontalMargin, vertical = 16.dp),
+            contentPadding = PaddingValues(
+                start = horizontalMargin,
+                end = horizontalMargin,
+                top = contentPadding.calculateTopPadding(),
+                bottom = contentPadding.calculateBottomPadding() + 16.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "cat_title", contentType = "title") {
+                Text(
+                    "Categories",
+                    style = MaterialTheme.typography.displayLarge,
+                    color = cs.onBackground,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
             item(key = "cat_hero", contentType = "cat_hero") {
                 CategoryHeroCard(
                     name = hero.first,
@@ -143,18 +151,10 @@ internal fun CategoriesTab(
                 ) {
                     row.forEachIndexed { colIdx, (name, count, previews) ->
                         val flatIdx = rowIdx * columns + colIdx
-                        val (bg, fg) = when (flatIdx) {
-                            0 -> cs.secondaryContainer to cs.onSecondaryContainer
-                            1 -> cs.tertiaryContainer to cs.onTertiaryContainer
-                            else -> cs.surfaceContainerHigh to cs.onSurface
-                        }
                         CategoryGridCard(
                             name = name,
                             count = count,
                             previews = previews,
-                            containerColor = bg,
-                            contentColor = fg,
-                            isTonalHighlight = flatIdx < 2,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onOpenCategory(name)
@@ -181,20 +181,14 @@ private fun CategoryHeroCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val corner by animateDpAsState(
-        targetValue = if (pressed) 16.dp else 32.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "catHeroCorner",
-    )
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(corner),
-        color = cs.primaryContainer,
+        shape = RoundedCornerShape(18.dp),
+        color = cs.surfaceVariant,
         modifier = modifier.fillMaxWidth().expressivePress(interactionSource),
     ) {
-        Column(Modifier.padding(20.dp)) {
+        Column(Modifier.padding(18.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -203,15 +197,15 @@ private fun CategoryHeroCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(11.dp))
                         .background(cs.primary),
                 ) {
                     Icon(
                         categoryIcon(name),
                         contentDescription = null,
                         tint = cs.onPrimary,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 if (previews.isNotEmpty()) {
@@ -219,14 +213,17 @@ private fun CategoryHeroCard(
                         previews.forEach { url ->
                             RemoteImage(
                                 url,
-                                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)),
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .thumbnailBorder(RoundedCornerShape(8.dp)),
                                 maxPx = 160,
                             )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -234,22 +231,25 @@ private fun CategoryHeroCard(
             ) {
                 Text(
                     name,
-                    style = MaterialTheme.typography.headlineMediumEmphasized,
-                    color = cs.onPrimaryContainer,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = cs.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(12.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = cs.primary,
+                Box(
+                    modifier = Modifier
+                        .background(cs.primary, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                 ) {
                     Text(
                         "$count apps",
-                        style = MaterialTheme.typography.labelLargeEmphasized.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.W700,
+                            fontFeatureSettings = "tnum",
+                        ),
                         color = cs.onPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -262,28 +262,19 @@ private fun CategoryGridCard(
     name: String,
     count: Int,
     previews: List<String>,
-    containerColor: Color,
-    contentColor: Color,
-    isTonalHighlight: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val corner by animateDpAsState(
-        targetValue = if (pressed) 16.dp else 28.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "catGridCorner",
-    )
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(corner),
-        color = containerColor,
+        shape = RoundedCornerShape(14.dp),
+        color = cs.surfaceVariant,
         modifier = modifier.expressivePress(interactionSource),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(14.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -292,17 +283,14 @@ private fun CategoryGridCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (isTonalHighlight) contentColor.copy(alpha = 0.14f)
-                            else cs.surfaceContainerHighest,
-                        ),
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surfaceContainerHighest),
                 ) {
                     Icon(
                         categoryIcon(name),
                         contentDescription = null,
-                        tint = if (isTonalHighlight) contentColor else cs.primary,
+                        tint = cs.onBackground,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -311,18 +299,21 @@ private fun CategoryGridCard(
                         previews.take(2).forEach { url ->
                             RemoteImage(
                                 url,
-                                Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)),
+                                Modifier
+                                    .size(24.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .thumbnailBorder(RoundedCornerShape(6.dp)),
                                 maxPx = 96,
                             )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
                 name,
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                color = contentColor,
+                style = MaterialTheme.typography.titleMedium,
+                color = cs.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -330,12 +321,11 @@ private fun CategoryGridCard(
             Text(
                 "$count apps",
                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                color = if (isTonalHighlight) contentColor.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                color = cs.onSurfaceVariant,
             )
         }
     }
 }
-
 
 private enum class CategorySort(val label: String) {
     DISCOVER("Discover"),
@@ -356,6 +346,7 @@ internal fun CategoryScreen(
     onOpen: (App) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val hazeState = remember { HazeState() }
     val isRecentlyAdded = category == RECENTLY_ADDED_CATEGORY
     var sort by rememberSaveable(category) { mutableStateOf(CategorySort.DISCOVER) }
     var activeOnly by rememberSaveable(category) { mutableStateOf(false) }
@@ -377,150 +368,172 @@ internal fun CategoryScreen(
     }
     val showScrollTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 4 } }
     val cs = MaterialTheme.colorScheme
-    Scaffold(
-        topBar = {
+    CompositionLocalProvider(LocalAppHazeState provides hazeState) {
+        Box(Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .optionalHazeSource(hazeState)
+                    .background(cs.background),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                val horizontalMargin = if (maxWidth >= 600.dp) 24.dp else 16.dp
+                LazyColumn(
+                    Modifier.fillMaxSize().widthIn(max = 960.dp),
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = horizontalMargin,
+                        end = horizontalMargin,
+                        top = topBarContentPadding(),
+                        bottom = 36.dp,
+                    ),
+                ) {
+                    item(key = "cat_detail_header", contentType = "cat_header") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        ) {
+                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(cs.primary),
+                                ) {
+                                    Icon(
+                                        headerIcon,
+                                        contentDescription = null,
+                                        tint = cs.onPrimary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        category,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = cs.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (installedCount > 0) "${shown.size} apps · $installedCount installed" else "${shown.size} apps",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!isRecentlyAdded) {
+                        item(key = "cat_sort_chips", contentType = "chip_row") {
+                            LazyRow(
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(CategorySort.entries, key = { it.name }) { option ->
+                                    FilterChip(
+                                        selected = sort == option,
+                                        onClick = {
+                                            if (option == CategorySort.DISCOVER && sort == CategorySort.DISCOVER) {
+                                                shuffleSeed = kotlin.random.Random.nextInt()
+                                            } else {
+                                                sort = option
+                                            }
+                                            scope.launch { listState.scrollToItem(0) }
+                                        },
+                                        label = { Text(option.label, maxLines = 1, softWrap = false) },
+                                        shape = CircleShape,
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = cs.primary,
+                                            selectedLabelColor = cs.onPrimary,
+                                            containerColor = cs.surfaceVariant,
+                                            labelColor = cs.onBackground,
+                                        ),
+                                        border = null,
+                                    )
+                                }
+                                item(key = "active_only") {
+                                    FilterChip(
+                                        selected = activeOnly,
+                                        onClick = {
+                                            activeOnly = !activeOnly
+                                            scope.launch { listState.scrollToItem(0) }
+                                        },
+                                        label = { Text("Active", maxLines = 1, softWrap = false) },
+                                        shape = CircleShape,
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = cs.primary,
+                                            selectedLabelColor = cs.onPrimary,
+                                            containerColor = cs.surfaceVariant,
+                                            labelColor = cs.onBackground,
+                                        ),
+                                        border = null,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (shown.isEmpty()) {
+                        item(key = "cat_empty", contentType = "empty") {
+                            ExpressiveEmptyState(
+                                icon = Icons.Default.Search,
+                                title = when {
+                                    sort == CategorySort.INSTALLED && activeOnly -> "No active installed apps in $category"
+                                    sort == CategorySort.INSTALLED -> "No installed apps in $category"
+                                    activeOnly -> "No active apps in $category"
+                                    else -> "No apps in $category"
+                                },
+                            )
+                        }
+                    } else {
+                        itemsIndexed(shown, key = { _, it -> it.packageName }, contentType = { _, _ -> "app_row" }) { index, app ->
+                            AppRow(
+                                app = app,
+                                index = index,
+                                count = shown.size,
+                                installedCode = installed[app.packageName],
+                                cachedApkNames = cachedApkNames,
+                                showTrailingStatusIfRelevant = true,
+                                modifier = Modifier.reveal(index),
+                            ) { onOpen(app) }
+                        }
+                    }
+                }
+            }
             HumeTopBar(
+                hazeState = hazeState,
                 onBack = onBack,
                 title = {
                     AnimatedVisibility(scrolled, enter = fadeIn(), exit = fadeOut()) {
-                        Text(category, style = MaterialTheme.typography.titleLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(category, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 },
             )
-        },
-        floatingActionButton = {
             AnimatedVisibility(
                 visible = showScrollTop,
-                enter = scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeIn(),
-                exit = scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()) + fadeOut(),
+                enter = scaleIn(spring(dampingRatio = 0.78f, stiffness = 420f)) + fadeIn(),
+                exit = scaleOut(spring(dampingRatio = 0.9f, stiffness = 420f)) + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
             ) {
-                FloatingActionButton(
+                Surface(
                     onClick = {
                         scope.launch {
                             if (listState.firstVisibleItemIndex > 15) listState.scrollToItem(5)
                             listState.animateScrollToItem(0)
                         }
                     },
-                    containerColor = cs.primaryContainer,
-                    contentColor = cs.onPrimaryContainer,
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    modifier = Modifier.size(44.dp).humeGlass(CircleShape, hazeState = hazeState),
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Scroll to top")
-                }
-            }
-        },
-    ) { inner ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
-            val horizontalMargin = if (maxWidth >= 600.dp) 24.dp else 16.dp
-            LazyColumn(
-                Modifier.fillMaxSize().widthIn(max = 960.dp),
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-                contentPadding = PaddingValues(start = horizontalMargin, end = horizontalMargin, top = 8.dp, bottom = 32.dp),
-            ) {
-                item(key = "cat_detail_header", contentType = "cat_header") {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = cs.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cs.primaryContainer),
-                            ) {
-                                Icon(
-                                    headerIcon,
-                                    contentDescription = null,
-                                    tint = cs.onPrimaryContainer,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(16.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    category,
-                                    style = MaterialTheme.typography.headlineMediumEmphasized,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    if (installedCount > 0) "${shown.size} apps · $installedCount installed" else "${shown.size} apps",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                    color = cs.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-                if (isRecentlyAdded) {
-                    item(key = "cat_spacer") {
-                        Spacer(Modifier.height(8.dp))
-                    }
-                } else {
-                    item(key = "cat_sort_chips", contentType = "chip_row") {
-                        LazyRow(
-                            contentPadding = PaddingValues(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(CategorySort.entries, key = { it.name }) { option ->
-                                FilterChip(
-                                    selected = sort == option,
-                                    onClick = {
-                                        if (option == CategorySort.DISCOVER && sort == CategorySort.DISCOVER) {
-                                            shuffleSeed = kotlin.random.Random.nextInt()
-                                        } else {
-                                            sort = option
-                                        }
-                                        scope.launch { listState.scrollToItem(0) }
-                                    },
-                                    label = { Text(option.label, maxLines = 1, softWrap = false) },
-                                )
-                            }
-                            item(key = "active_only") {
-                                FilterChip(
-                                    selected = activeOnly,
-                                    onClick = {
-                                        activeOnly = !activeOnly
-                                        scope.launch { listState.scrollToItem(0) }
-                                    },
-                                    label = { Text("Active", maxLines = 1, softWrap = false) },
-                                )
-                            }
-                        }
-                    }
-                }
-                if (shown.isEmpty()) {
-                    item(key = "cat_empty", contentType = "empty") {
-                        ExpressiveEmptyState(
-                            icon = Icons.Default.Search,
-                            title = when {
-                                sort == CategorySort.INSTALLED && activeOnly -> "No active installed apps in $category"
-                                sort == CategorySort.INSTALLED -> "No installed apps in $category"
-                                activeOnly -> "No active apps in $category"
-                                else -> "No apps in $category"
-                            },
-                        )
-                    }
-                } else {
-                    itemsIndexed(shown, key = { _, it -> it.packageName }, contentType = { _, _ -> "app_row" }) { index, app ->
-                        AppRow(
-                            app = app,
-                            index = index,
-                            count = shown.size,
-                            installedCode = installed[app.packageName],
-                            cachedApkNames = cachedApkNames,
-                            modifier = Modifier.reveal(index),
-                        ) { onOpen(app) }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Scroll to top", tint = cs.onBackground)
                     }
                 }
             }
         }
     }
 }
-

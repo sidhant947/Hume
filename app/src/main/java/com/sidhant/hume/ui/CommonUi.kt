@@ -1,22 +1,21 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-
 package com.sidhant.hume.ui
 
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,31 +40,23 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -81,9 +72,7 @@ import com.sidhant.hume.data.App
 import com.sidhant.hume.data.ImageCache
 import com.sidhant.hume.data.PackageTask
 import com.sidhant.hume.data.SourceResolver
-import com.sidhant.hume.ui.AppRowTrailingStatus
-import com.sidhant.hume.ui.HumeTopBar
-import com.sidhant.hume.ui.expressivePress
+import com.sidhant.hume.ui.components.thumbnailBorder
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
@@ -91,45 +80,60 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@Composable
+internal fun ShimmerBlock(modifier: Modifier = Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)) {
+    val pulse by rememberInfiniteTransition(label = "shimmer").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        label = "shimmerAlpha",
+    )
+    Box(
+        modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = pulse)),
+    )
+}
 
 @Composable
 internal fun LoadingScreen() {
-    Scaffold(
-        topBar = { HumeTopBar(title = { Text("Hume") }) },
-    ) { inner ->
-        Column(
-            Modifier.fillMaxSize().padding(inner),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            LoadingIndicator()
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "Loading app catalog",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 16.dp, vertical = 68.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ShimmerBlock(Modifier.width(140.dp).height(34.dp), RoundedCornerShape(10.dp))
+        ShimmerBlock(Modifier.fillMaxWidth().height(50.dp), CircleShape)
+        ShimmerBlock(Modifier.fillMaxWidth().height(206.dp), RoundedCornerShape(18.dp))
+        Spacer(Modifier.height(4.dp))
+        repeat(5) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ShimmerBlock(Modifier.size(52.dp), RoundedCornerShape(12.dp))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ShimmerBlock(Modifier.fillMaxWidth(0.55f).height(15.dp))
+                    ShimmerBlock(Modifier.fillMaxWidth(0.8f).height(12.dp))
+                }
+            }
         }
     }
 }
 
 @Composable
 internal fun ErrorScreen(message: String, onRetry: () -> Unit) {
-    Scaffold(
-        topBar = { HumeTopBar(title = { Text("Hume") }) },
-    ) { inner ->
-        Column(
-            Modifier.fillMaxSize().padding(inner).padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
+    Box(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(message, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
-            Button(onClick = onRetry, shapes = ButtonDefaults.shapes()) { Text("Retry") }
+            Button(onClick = onRetry, shape = CircleShape) { Text("Retry") }
         }
     }
 }
-
 
 internal const val RECENTLY_ADDED_CATEGORY = "Recently Added"
 
@@ -151,32 +155,25 @@ internal fun categoryIcon(name: String) = when (name) {
     else -> Icons.Filled.Info
 }
 
-
 @Composable
 internal fun CategoryPill(text: String, onClick: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val corner by animateDpAsState(
-        targetValue = if (pressed) 10.dp else 24.dp,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "pillCorner",
-    )
     Surface(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         },
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(corner),
-        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.expressivePress(interactionSource),
     ) {
         Text(
             text,
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
 }
@@ -191,18 +188,21 @@ internal fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
             onClick()
         },
         interactionSource = interactionSource,
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.width(236.dp).expressivePress(interactionSource),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(14.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RemoteImage(
                     app.effectiveIconUrl(),
-                    Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)),
+                    Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .thumbnailBorder(RoundedCornerShape(11.dp)),
                     maxPx = 160,
                     fallbackLabel = app.name,
                 )
@@ -210,7 +210,8 @@ internal fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         app.name,
-                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -219,7 +220,7 @@ internal fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
                         Text(
                             it,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -227,17 +228,17 @@ internal fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
                 }
                 if (isInstalled) {
                     Spacer(Modifier.width(6.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    Box(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             "Installed",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -255,7 +256,6 @@ internal fun RelatedCard(app: App, isInstalled: Boolean, onClick: () -> Unit) {
     }
 }
 
-
 @Composable
 internal fun AppRow(
     app: App,
@@ -266,6 +266,7 @@ internal fun AppRow(
     observeTask: Boolean = true,
     cachedApkNames: Set<String> = emptySet(),
     showTrailingStatus: Boolean = false,
+    showTrailingStatusIfRelevant: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -280,8 +281,8 @@ internal fun AppRow(
     }.collectAsState(initial = if (observeTask) ApkInstaller.tasks.value[app.packageName] else null).value
     val nowMs = remember { System.currentTimeMillis() }
     val stale = remember(app.lastUpdated, nowMs) { app.isStale(nowMs) }
-    val isCached = remember(app.packageName, showTrailingStatus, task, cachedApkNames) {
-        if (!showTrailingStatus) {
+    val isCached = remember(app.packageName, showTrailingStatus, showTrailingStatusIfRelevant, task, cachedApkNames) {
+        if (!showTrailingStatus && !showTrailingStatusIfRelevant) {
             false
         } else {
             val resolved = SourceResolver.cached(app.sourceCode, app.packageName)?.latest
@@ -289,7 +290,8 @@ internal fun AppRow(
                 ApkInstaller.apkFileName(app.packageName, resolved.versionCode, resolved.versionName) in cachedApkNames)
         }
     }
-    val shapes = ListItemDefaults.segmentedShapes(index, count)
+    val renderTrailing = showTrailingStatus ||
+        (showTrailingStatusIfRelevant && (installedCode != null || hasUpdate || task != null || isCached))
     val statusLine = when {
         task is PackageTask.Downloading -> task.progress?.let { "Downloading · ${(it * 100).toInt()}%" } ?: "Downloading…"
         task is PackageTask.Installing -> "Installing…"
@@ -298,52 +300,66 @@ internal fun AppRow(
         installedCode != null -> "Installed"
         else -> null
     }
-    SegmentedListItem(
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
-        shapes = shapes,
-        modifier = modifier.expressivePress(interactionSource),
-        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        leadingContent = {
+    val showDivider = index < count - 1
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .expressivePress(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             RemoteImage(
                 app.effectiveIconUrl(),
-                Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)),
+                Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .thumbnailBorder(RoundedCornerShape(12.dp)),
                 maxPx = 160,
                 fallbackLabel = app.name,
             )
-        },
-        trailingContent = if (showTrailingStatus) {
-            {
-                AppRowTrailingStatus(
-                    installedCode = installedCode,
-                    hasUpdate = hasUpdate,
-                    task = task,
-                    isCached = isCached,
-                )
-            }
-        } else {
-            null
-        },
-        overlineContent = app.categories.firstOrNull()?.let { cat ->
-            {
-                Text(
-                    cat,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        supportingContent = {
-            Column {
-                statusLine?.let { line ->
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        line,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (hasUpdate || task is PackageTask.Downloading) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        app.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (stale && statusLine == null) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                "Inactive",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                val meta = statusLine ?: app.categories.firstOrNull()
+                meta?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasUpdate || task is PackageTask.Downloading) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (app.summary.isNotEmpty()) {
@@ -351,37 +367,27 @@ internal fun AppRow(
                         app.summary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-        },
-        verticalAlignment = Alignment.CenterVertically,
-        interactionSource = interactionSource,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                app.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (stale && statusLine == null) {
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                ) {
-                    Text(
-                        "Inactive",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
+            if (renderTrailing) {
+                Spacer(Modifier.width(12.dp))
+                AppRowTrailingStatus(
+                    installedCode = installedCode,
+                    hasUpdate = hasUpdate,
+                    task = task,
+                    isCached = isCached,
+                )
             }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 66.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline,
+            )
         }
     }
 }
@@ -416,17 +422,17 @@ internal fun RemoteImage(
             val letter = fallbackLabel?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
             if (letter != null) {
                 Box(
-                    phModifier.background(MaterialTheme.colorScheme.secondaryContainer),
+                    phModifier.background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         letter,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             } else {
-                Box(phModifier.background(MaterialTheme.colorScheme.surfaceContainerHighest))
+                Box(phModifier.background(MaterialTheme.colorScheme.surfaceVariant))
             }
         }
     }

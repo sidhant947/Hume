@@ -61,16 +61,6 @@ data class App(
     val latest: AppVersion? get() = versions.firstOrNull()
 }
 
-fun App.bestVersion(sdk: Int = Build.VERSION.SDK_INT, abis: Array<String> = Build.SUPPORTED_ABIS): AppVersion? {
-    fun rank(v: AppVersion): Int = when {
-        v.nativeCode.isEmpty() -> 1000
-        else -> abis.indexOfFirst { it in v.nativeCode }.takeIf { it >= 0 } ?: -1
-    }
-    return versions
-        .filter { (it.minSdk ?: 1) <= sdk && rank(it) >= 0 }
-        .maxWithOrNull(compareBy<AppVersion> { it.versionCode }.thenByDescending { rank(it) })
-}
-
 data class AppReview(
     val author: String,
     val rating: Int,

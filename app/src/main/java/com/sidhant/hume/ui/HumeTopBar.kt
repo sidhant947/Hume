@@ -1,52 +1,34 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package com.sidhant.hume.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.sidhant.hume.ui.components.FrostedTopBar
+import com.sidhant.hume.ui.components.LocalAppHazeState
+import com.sidhant.hume.ui.components.TopFadeBlur
+import dev.chrisbanes.haze.HazeState
 
 @Composable
 fun HumeTopBar(
     title: @Composable () -> Unit,
     onBack: (() -> Unit)? = null,
-    large: Boolean = false,
     transparent: Boolean = false,
+    hazeState: HazeState? = LocalAppHazeState.current,
+    pageColor: Color = androidx.compose.material3.MaterialTheme.colorScheme.background,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val colors = TopAppBarDefaults.topAppBarColors(
-        containerColor = if (transparent) Color.Transparent else MaterialTheme.colorScheme.surface,
-        scrolledContainerColor = if (transparent) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
-    )
-    val nav: @Composable () -> Unit = {
-        if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
+    Box(Modifier.fillMaxWidth()) {
+        if (!transparent && hazeState != null) {
+            TopFadeBlur(hazeState = hazeState, pageColor = pageColor)
         }
-    }
-    if (large) {
-        LargeTopAppBar(
+        FrostedTopBar(
             title = title,
-            navigationIcon = nav,
+            onBack = onBack,
+            hazeState = hazeState,
             actions = actions,
-            colors = colors,
-        )
-    } else {
-        TopAppBar(
-            title = title,
-            navigationIcon = nav,
-            actions = actions,
-            colors = colors,
         )
     }
 }
