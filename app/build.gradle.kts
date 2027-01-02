@@ -22,8 +22,8 @@ android {
         applicationId = "com.sidhant.hume"
         minSdk = 24
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.0.6"
+        versionCode = 8
+        versionName = "1.0.7"
     }
     
     dependenciesInfo {

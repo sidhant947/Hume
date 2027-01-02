@@ -284,10 +284,12 @@ internal fun AppScreen(
     globalIncludePrereleases: Boolean = false,
     appIncludePrereleases: Boolean = false,
     apkFilterRegex: String = "",
+    releaseTitleRegex: String = "",
     pinnedVersion: String? = null,
     pinnedCert: String = "",
     onAppIncludePrereleases: (Boolean) -> Unit = {},
     onApkFilterRegex: (String?) -> Unit = {},
+    onReleaseTitleRegex: (String?) -> Unit = {},
     onPinnedVersion: (String?) -> Unit = {},
     onPinnedCert: (String?) -> Unit = {},
     task: PackageTask?,
@@ -301,7 +303,7 @@ internal fun AppScreen(
     val context = LocalContext.current
     val repoRef = remember(app.sourceCode) { SourceResolver.parseRepo(app.sourceCode) }
     val allowPre = globalIncludePrereleases || appIncludePrereleases
-    var resolved by remember(app.packageName, app.sourceCode, siblingPackages, allowPre, apkFilterRegex) {
+    var resolved by remember(app.packageName, app.sourceCode, siblingPackages, allowPre, apkFilterRegex, releaseTitleRegex) {
         mutableStateOf(
             SourceResolver.cached(
                 sourceCode = app.sourceCode,
@@ -309,13 +311,14 @@ internal fun AppScreen(
                 siblingPackages = siblingPackages,
                 includePrereleases = allowPre,
                 apkFilterRegex = apkFilterRegex,
+                releaseTitleRegex = releaseTitleRegex,
             ),
         )
     }
-    var resolving by remember(app.packageName, app.sourceCode, siblingPackages, allowPre, apkFilterRegex) {
+    var resolving by remember(app.packageName, app.sourceCode, siblingPackages, allowPre, apkFilterRegex, releaseTitleRegex) {
         mutableStateOf(resolved == null)
     }
-    LaunchedEffect(app.packageName, app.sourceCode, githubToken, siblingPackages, allowPre, apkFilterRegex) {
+    LaunchedEffect(app.packageName, app.sourceCode, githubToken, siblingPackages, allowPre, apkFilterRegex, releaseTitleRegex) {
         if (resolved == null) {
             resolving = true
             resolved = SourceResolver.resolve(
@@ -325,6 +328,7 @@ internal fun AppScreen(
                 siblingPackages = siblingPackages,
                 includePrereleases = allowPre,
                 apkFilterRegex = apkFilterRegex,
+                releaseTitleRegex = releaseTitleRegex,
             )
             resolving = false
         }
@@ -787,7 +791,7 @@ internal fun AppScreen(
                         Icon(
                             Icons.Default.Settings,
                             contentDescription = "App options",
-                            tint = if (appIncludePrereleases || apkFilterRegex.isNotBlank() || pinnedVersion != null || pinnedCert.isNotBlank()) {
+                            tint = if (appIncludePrereleases || apkFilterRegex.isNotBlank() || releaseTitleRegex.isNotBlank() || pinnedVersion != null || pinnedCert.isNotBlank()) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurface
@@ -1139,6 +1143,7 @@ internal fun AppScreen(
                 globalIncludePrereleases = globalIncludePrereleases,
                 appIncludePrereleases = appIncludePrereleases,
                 apkFilterRegex = apkFilterRegex,
+                releaseTitleRegex = releaseTitleRegex,
                 currentAssets = currentAssets,
                 activePinnedVersion = pinnedVersion,
                 pinCandidate = installedVersionName?.takeIf { it.isNotBlank() } ?: compatible?.versionName,
@@ -1147,6 +1152,7 @@ internal fun AppScreen(
                 onDismiss = { showOptionsSheet = false },
                 onAppIncludePrereleases = onAppIncludePrereleases,
                 onApkFilterRegex = onApkFilterRegex,
+                onReleaseTitleRegex = onReleaseTitleRegex,
                 onPinnedVersion = onPinnedVersion,
                 onPinnedCert = onPinnedCert,
             )

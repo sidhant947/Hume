@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
@@ -130,7 +131,13 @@ internal fun ErrorScreen(message: String, onRetry: () -> Unit) {
 }
 
 
+internal const val RECENTLY_ADDED_CATEGORY = "Recently Added"
+
+internal fun recentlyAddedApps(apps: List<App>, limit: Int = 100): List<App> =
+    apps.filter { it.added > 0L }.sortedByDescending { it.added }.take(limit)
+
 internal fun categoryIcon(name: String) = when (name) {
+    RECENTLY_ADDED_CATEGORY -> Icons.Filled.DateRange
     "Tools" -> Icons.Filled.Build
     "Internet" -> Icons.Filled.Search
     "Productivity" -> Icons.Filled.CheckCircle

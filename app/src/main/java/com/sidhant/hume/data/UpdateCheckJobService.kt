@@ -65,6 +65,7 @@ class UpdateCheckJobService : JobService() {
         val globalPre = prefs.getBoolean("include_prereleases", false)
         val prereleaseApps = HumePrefs.loadPrereleaseApps(prefs)
         val apkFilters = HumePrefs.loadApkFilters(prefs)
+        val releaseTitleFilters = HumePrefs.loadReleaseTitleFilters(prefs)
         val ignoredUpdates = HumePrefs.loadIgnoredUpdates(prefs)
         val pinnedVersions = HumePrefs.loadPinnedVersions(prefs)
         val customRepos = HumePrefs.loadCustomRepos(prefs)
@@ -94,6 +95,7 @@ class UpdateCheckJobService : JobService() {
                             siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
                             includePrereleases = globalPre || app.packageName in prereleaseApps,
                             apkFilterRegex = apkFilters[app.packageName],
+                            releaseTitleRegex = releaseTitleFilters[app.packageName],
                         )
                         val latest = res.latest ?: return@withPermit null
                         if (ignoredUpdates[app.packageName] == latest.versionName) return@withPermit null
@@ -114,10 +116,15 @@ class UpdateCheckJobService : JobService() {
         val networkAllowed = !wifiOnly || cm?.isActiveNetworkMetered == false
         val remaining = if (autoUpdate && networkAllowed) {
             val (autoTargets, manualTargets) = found.partition { (app, _) ->
-                ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName)
+                ApkInstaller.canUsePrivilegedInstaller(app.packageName, context.packageName) ||
+                    ApkInstaller.canUseNativeSilentUpdate(context, app.packageName)
             }
             if (autoTargets.isNotEmpty()) {
-                ApkInstaller.updateAllSuspending(context, autoTargets.map { (app, v) -> app.packageName to v })
+                ApkInstaller.updateAllSuspending(
+                    context,
+                    autoTargets.map { (app, v) -> app.packageName to v },
+                    ask = false,
+                )
                 val updatedNames = ApkInstaller.installedVersionNames(context)
                 val failed = autoTargets.filter { (app, v) ->
                     SourceResolver.isNewerVersion(updatedNames[app.packageName], v.versionName)

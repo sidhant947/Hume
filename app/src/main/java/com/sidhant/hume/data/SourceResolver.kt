@@ -132,10 +132,11 @@ object SourceResolver {
         abis: Array<String> = Build.SUPPORTED_ABIS,
         includePrereleases: Boolean = false,
         apkFilterRegex: String? = null,
+        releaseTitleRegex: String? = null,
     ): ResolvedRelease? {
         val ref = parseRepo(sourceCode) ?: return null
         val raw = repoCache[repoCacheKey(ref)] ?: return null
-        val primary = selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex)
+        val primary = selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex, releaseTitleRegex)
         if (primary.error == null && primary.versions.isNotEmpty()) return primary
         val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("custom:") } ?: return null
         return fdroidCache[pkg]
@@ -174,11 +175,12 @@ object SourceResolver {
         siblingPackages: Set<String> = emptySet(),
         includePrereleases: Boolean = false,
         apkFilterRegex: String? = null,
+        releaseTitleRegex: String? = null,
     ): ResolvedRelease = withContext(Dispatchers.IO) {
         val ref = parseRepo(sourceCode) ?: return@withContext ResolvedRelease(error = "Unsupported source URL")
         val key = repoCacheKey(ref)
         val existing = if (!forceRefresh) repoCache[key] else null
-        val needFull = !forUpdateCheck || includePrereleases
+        val needFull = !forUpdateCheck || includePrereleases || !releaseTitleRegex.isNullOrBlank()
         val raw = if (existing != null && (!needFull || !existing.latestOnly)) {
             existing
         } else {
@@ -209,7 +211,7 @@ object SourceResolver {
             }
             fetched
         }
-        val primary = selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex)
+        val primary = selectRelease(raw, packageName, siblingPackages, abis, includePrereleases, apkFilterRegex, releaseTitleRegex)
         if (primary.versions.isNotEmpty()) return@withContext primary
         val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("custom:") }
             ?: return@withContext primary
@@ -436,6 +438,7 @@ object SourceResolver {
         abis: Array<String>,
         includePrereleases: Boolean = false,
         apkFilterRegex: String? = null,
+        releaseTitleRegex: String? = null,
     ): ResolvedRelease {
         if (raw.releases.isEmpty()) {
             return ResolvedRelease(totalDownloads = raw.totalDownloads, error = "No APK releases found on ${raw.hostLabel}")
@@ -443,6 +446,20 @@ object SourceResolver {
         val channelReleases = if (includePrereleases) raw.releases else raw.releases.filterNot { it.prerelease }
         if (channelReleases.isEmpty()) {
             return ResolvedRelease(totalDownloads = raw.totalDownloads, error = "No stable APK releases found on ${raw.hostLabel}")
+        }
+        val titleRegex = releaseTitleRegex?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { Regex(it, RegexOption.IGNORE_CASE) }.getOrNull()
+        }
+        val titleReleases = if (titleRegex != null) {
+            channelReleases.filter { rel ->
+                val title = rel.name.trim().ifEmpty { rel.tag.trim() }
+                titleRegex.containsMatchIn(title)
+            }
+        } else {
+            channelReleases
+        }
+        if (titleReleases.isEmpty()) {
+            return ResolvedRelease(totalDownloads = raw.totalDownloads, error = "No release title matched filter on ${raw.hostLabel}")
         }
         val filterRegex = apkFilterRegex?.trim()?.takeIf { it.isNotEmpty() }?.let {
             runCatching { Regex(it, RegexOption.IGNORE_CASE) }.getOrNull()
@@ -453,13 +470,13 @@ object SourceResolver {
             .filter { it.isNotEmpty() && !it.startsWith("custom:") && it != pkg }
             .toSet()
 
-        val idScoped = if (pkg != null && channelReleases.any { pkg in "${it.tag} ${it.name}".lowercase() }) {
-            channelReleases.filter { rel ->
+        val idScoped = if (pkg != null && titleReleases.any { pkg in "${it.tag} ${it.name}".lowercase() }) {
+            titleReleases.filter { rel ->
                 val hay = "${rel.tag} ${rel.name}".lowercase()
                 pkg in hay || !PKG_ID_REGEX.containsMatchIn(hay)
             }
         } else {
-            channelReleases
+            titleReleases
         }
 
         val myTokens = if (pkg != null) packageTokens(pkg) else emptySet()

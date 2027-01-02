@@ -98,9 +98,16 @@ internal fun CategoriesTab(
                     }
                 }
             }
-            counts.entries
+            val recent = recentlyAddedApps(apps)
+            val sorted = counts.entries
                 .sortedByDescending { it.value }
                 .map { Triple(it.key, it.value, previews[it.key].orEmpty()) }
+            if (recent.isNotEmpty()) {
+                val recentPreviews = recent.mapNotNull { it.iconUrl }.distinct().take(3)
+                listOf(Triple(RECENTLY_ADDED_CATEGORY, recent.size, recentPreviews)) + sorted
+            } else {
+                sorted
+            }
         }
     }
     if (categories.isEmpty()) return
@@ -349,10 +356,12 @@ internal fun CategoryScreen(
     onOpen: (App) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val isRecentlyAdded = category == RECENTLY_ADDED_CATEGORY
     var sort by rememberSaveable(category) { mutableStateOf(CategorySort.DISCOVER) }
     var activeOnly by rememberSaveable(category) { mutableStateOf(false) }
     var shuffleSeed by rememberSaveable(category) { mutableIntStateOf(kotlin.random.Random.nextInt()) }
-    val shown = remember(apps, sort, installed, activeOnly, shuffleSeed) {
+    val shown = remember(apps, sort, installed, activeOnly, shuffleSeed, isRecentlyAdded) {
+        if (isRecentlyAdded) return@remember apps
         val nowMs = System.currentTimeMillis()
         val base = if (activeOnly) apps.filterNot { it.isStale(nowMs) } else apps
         when (sort) {
@@ -449,34 +458,40 @@ internal fun CategoryScreen(
                         }
                     }
                 }
-                item(key = "cat_sort_chips", contentType = "chip_row") {
-                    LazyRow(
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(CategorySort.entries, key = { it.name }) { option ->
-                            FilterChip(
-                                selected = sort == option,
-                                onClick = {
-                                    if (option == CategorySort.DISCOVER && sort == CategorySort.DISCOVER) {
-                                        shuffleSeed = kotlin.random.Random.nextInt()
-                                    } else {
-                                        sort = option
-                                    }
-                                    scope.launch { listState.scrollToItem(0) }
-                                },
-                                label = { Text(option.label, maxLines = 1, softWrap = false) },
-                            )
-                        }
-                        item(key = "active_only") {
-                            FilterChip(
-                                selected = activeOnly,
-                                onClick = {
-                                    activeOnly = !activeOnly
-                                    scope.launch { listState.scrollToItem(0) }
-                                },
-                                label = { Text("Active", maxLines = 1, softWrap = false) },
-                            )
+                if (isRecentlyAdded) {
+                    item(key = "cat_spacer") {
+                        Spacer(Modifier.height(8.dp))
+                    }
+                } else {
+                    item(key = "cat_sort_chips", contentType = "chip_row") {
+                        LazyRow(
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(CategorySort.entries, key = { it.name }) { option ->
+                                FilterChip(
+                                    selected = sort == option,
+                                    onClick = {
+                                        if (option == CategorySort.DISCOVER && sort == CategorySort.DISCOVER) {
+                                            shuffleSeed = kotlin.random.Random.nextInt()
+                                        } else {
+                                            sort = option
+                                        }
+                                        scope.launch { listState.scrollToItem(0) }
+                                    },
+                                    label = { Text(option.label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                            item(key = "active_only") {
+                                FilterChip(
+                                    selected = activeOnly,
+                                    onClick = {
+                                        activeOnly = !activeOnly
+                                        scope.launch { listState.scrollToItem(0) }
+                                    },
+                                    label = { Text("Active", maxLines = 1, softWrap = false) },
+                                )
+                            }
                         }
                     }
                 }

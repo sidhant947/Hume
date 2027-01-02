@@ -105,6 +105,18 @@ object ApkInstaller {
         }
     }
 
+    fun canUseNativeSilentUpdate(context: Context, packageName: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        if (packageName == context.packageName) return false
+        if (!canInstall(context)) return false
+        val source = runCatching {
+            context.packageManager.getInstallSourceInfo(packageName)
+        }.getOrNull() ?: return false
+        if (source.installingPackageName == context.packageName) return true
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            source.updateOwnerPackageName == context.packageName
+    }
+
     fun apkFileName(packageName: String, versionCode: Int, versionName: String = ""): String {
         val tag = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(32)
         val suffix = if (versionCode > 0) "$versionCode" else tag.ifEmpty { "latest" }
@@ -321,7 +333,11 @@ object ApkInstaller {
         }
     }
 
-    suspend fun updateAllSuspending(context: Context, items: List<Pair<String, AppVersion>>) {
+    suspend fun updateAllSuspending(
+        context: Context,
+        items: List<Pair<String, AppVersion>>,
+        ask: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         val pending = items.filter { (pkg, _) -> jobs[pkg]?.isActive != true }
         if (pending.isEmpty()) return
@@ -334,7 +350,7 @@ object ApkInstaller {
             for ((pkg, version) in pending) {
                 if (_tasks.value[pkg] !is PackageTask.Queued) continue
                 val job = launch {
-                    runDownloadAndInstall(appContext, pkg, version, ask = true)
+                    runDownloadAndInstall(appContext, pkg, version, ask = ask)
                 }
                 jobs[pkg] = job
                 job.invokeOnCompletion { jobs.remove(pkg, job) }
@@ -427,7 +443,7 @@ object ApkInstaller {
             }
             if (!canUsePrivilegedInstaller(packageName, context.packageName) && !canInstall(context)) {
                 _tasks.update { it + (packageName to PackageTask.Downloaded(file)) }
-                openInstallSettings(context)
+                if (ask) openInstallSettings(context)
                 return
             }
             runInstallOnly(context, packageName, file, ask)
@@ -454,7 +470,7 @@ object ApkInstaller {
         val usePrivileged = canUsePrivilegedInstaller(packageName, context.packageName)
         if (!usePrivileged && !canInstall(context)) {
             _tasks.update { it + (packageName to PackageTask.Downloaded(file)) }
-            openInstallSettings(context)
+            if (ask) openInstallSettings(context)
             return
         }
         val archivePkg = runCatching {
@@ -512,7 +528,8 @@ object ApkInstaller {
                     }
                     _tasks.update { it - taskKey }
                 }
-                PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                PackageInstaller.STATUS_FAILURE_ABORTED,
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     _tasks.update {
                         if (file.exists()) it + (taskKey to PackageTask.Downloaded(file))
                         else it - taskKey
@@ -582,11 +599,12 @@ object ApkInstaller {
         ask: Boolean = true,
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
         val installer = context.packageManager.packageInstaller
+        val requestSilent = !ask || (packageName != null && canUseNativeSilentUpdate(context, packageName))
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             if (!packageName.isNullOrBlank()) setAppPackageName(packageName)
             setSize(file.length())
             setInstallReason(PackageManager.INSTALL_REASON_USER)
-            if (!ask && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (requestSilent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             }
         }

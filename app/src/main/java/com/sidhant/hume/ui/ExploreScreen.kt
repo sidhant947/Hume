@@ -494,6 +494,7 @@ internal fun ExploreTab(
                                     "Newly added",
                                     subtitle = "Latest additions to the catalog",
                                     horizontalPadding = horizontalMargin,
+                                    onMore = { onOpenCategory(RECENTLY_ADDED_CATEGORY) },
                                 )
                             }
                             item(key = "new_row", contentType = "cluster_row") {

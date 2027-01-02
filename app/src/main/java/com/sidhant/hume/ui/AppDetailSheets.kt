@@ -232,6 +232,7 @@ internal fun AppOptionsSheet(
     globalIncludePrereleases: Boolean,
     appIncludePrereleases: Boolean,
     apkFilterRegex: String,
+    releaseTitleRegex: String,
     currentAssets: List<ApkAsset>,
     activePinnedVersion: String?,
     pinCandidate: String?,
@@ -240,14 +241,19 @@ internal fun AppOptionsSheet(
     onDismiss: () -> Unit,
     onAppIncludePrereleases: (Boolean) -> Unit,
     onApkFilterRegex: (String?) -> Unit,
+    onReleaseTitleRegex: (String?) -> Unit,
     onPinnedVersion: (String?) -> Unit,
     onPinnedCert: (String?) -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
     var filterDraft by remember(apkFilterRegex) { mutableStateOf(apkFilterRegex) }
+    var titleFilterDraft by remember(releaseTitleRegex) { mutableStateOf(releaseTitleRegex) }
     var certDraft by remember(pinnedCert) { mutableStateOf(pinnedCert) }
     val regexInvalid = remember(filterDraft) {
         filterDraft.isNotBlank() && runCatching { Regex(filterDraft.trim(), RegexOption.IGNORE_CASE) }.isFailure
+    }
+    val titleRegexInvalid = remember(titleFilterDraft) {
+        titleFilterDraft.isNotBlank() && runCatching { Regex(titleFilterDraft.trim(), RegexOption.IGNORE_CASE) }.isFailure
     }
     val matchCount = remember(filterDraft, currentAssets) {
         if (filterDraft.isBlank() || regexInvalid) null
@@ -358,6 +364,43 @@ internal fun AppOptionsSheet(
                         FilledTonalButton(
                             enabled = !regexInvalid && filterDraft.trim() != apkFilterRegex,
                             onClick = { onApkFilterRegex(filterDraft.trim().ifEmpty { null }) },
+                            shapes = ButtonDefaults.shapes(),
+                        ) { Text("Save") }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Release title filter (regex)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (titleRegexInvalid) "Invalid regular expression"
+                        else "Matches release title or tag. Example: ^Release",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (titleRegexInvalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = titleFilterDraft,
+                        onValueChange = { titleFilterDraft = it },
+                        singleLine = true,
+                        isError = titleRegexInvalid,
+                        placeholder = { Text("^Release", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (releaseTitleRegex.isNotBlank() || titleFilterDraft.isNotBlank()) {
+                            TextButton(onClick = {
+                                titleFilterDraft = ""
+                                onReleaseTitleRegex(null)
+                            }) { Text("Clear") }
+                        }
+                        FilledTonalButton(
+                            enabled = !titleRegexInvalid && titleFilterDraft.trim() != releaseTitleRegex,
+                            onClick = { onReleaseTitleRegex(titleFilterDraft.trim().ifEmpty { null }) },
                             shapes = ButtonDefaults.shapes(),
                         ) { Text("Save") }
                     }

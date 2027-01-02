@@ -337,6 +337,7 @@ fun HumeApp(
     var ignoredUpdates by remember { mutableStateOf(HumePrefs.loadIgnoredUpdates(prefs)) }
     var pinnedVersions by remember { mutableStateOf(HumePrefs.loadPinnedVersions(prefs)) }
     var apkFilters by remember { mutableStateOf(HumePrefs.loadApkFilters(prefs)) }
+    var releaseTitleFilters by remember { mutableStateOf(HumePrefs.loadReleaseTitleFilters(prefs)) }
     var prereleaseApps by remember { mutableStateOf(HumePrefs.loadPrereleaseApps(prefs)) }
     var pinnedCerts by remember { mutableStateOf(HumePrefs.loadPinnedCerts(prefs)) }
     LaunchedEffect(restoreNonce) {
@@ -345,6 +346,7 @@ fun HumeApp(
             ignoredUpdates = HumePrefs.loadIgnoredUpdates(prefs)
             pinnedVersions = HumePrefs.loadPinnedVersions(prefs)
             apkFilters = HumePrefs.loadApkFilters(prefs)
+            releaseTitleFilters = HumePrefs.loadReleaseTitleFilters(prefs)
             prereleaseApps = HumePrefs.loadPrereleaseApps(prefs)
             pinnedCerts = HumePrefs.loadPinnedCerts(prefs)
         }
@@ -375,6 +377,12 @@ fun HumeApp(
         val next = if (trimmed.isEmpty()) apkFilters - pkg else apkFilters + (pkg to trimmed)
         apkFilters = next
         HumePrefs.saveApkFilters(prefs, next)
+    }
+    val saveReleaseTitleFilter: (String, String?) -> Unit = { pkg, regex ->
+        val trimmed = regex?.trim().orEmpty()
+        val next = if (trimmed.isEmpty()) releaseTitleFilters - pkg else releaseTitleFilters + (pkg to trimmed)
+        releaseTitleFilters = next
+        HumePrefs.saveReleaseTitleFilters(prefs, next)
     }
     val savePrereleaseApp: (String, Boolean) -> Unit = { pkg, enabled ->
         val next = if (enabled) prereleaseApps + pkg else prereleaseApps - pkg
@@ -507,6 +515,7 @@ fun HumeApp(
                                         siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
                                         includePrereleases = includePrereleases || app.packageName in prereleaseApps,
                                         apkFilterRegex = apkFilters[app.packageName],
+                                        releaseTitleRegex = releaseTitleFilters[app.packageName],
                                     )
                                     val latest = res.latest ?: return@withPermit null
                                     if (ignoredUpdates[app.packageName] == latest.versionName) return@withPermit null
@@ -528,7 +537,7 @@ fun HumeApp(
         }
     }
 
-    LaunchedEffect(state, installed, customRepos, pinnedVersions, apkFilters, includePrereleases, prereleaseApps) {
+    LaunchedEffect(state, installed, customRepos, pinnedVersions, apkFilters, releaseTitleFilters, includePrereleases, prereleaseApps) {
         val loadedApps = (state as? LoadState.Loaded)?.apps?.let { customRepos + it } ?: return@LaunchedEffect
         val installedCatalogApps = loadedApps.filter { it.packageName in installed && it.packageName !in pinnedVersions }
         if (installedCatalogApps.isNotEmpty() && updates.isEmpty()) {
@@ -901,6 +910,7 @@ fun HumeApp(
                                                                             siblingPackages = SourceResolver.siblingsFor(repoSiblings, app.sourceCode),
                                                                             includePrereleases = includePrereleases || app.packageName in prereleaseApps,
                                                                             apkFilterRegex = apkFilters[app.packageName],
+                                                                            releaseTitleRegex = releaseTitleFilters[app.packageName],
                                                                         )
                                                                         res.latest?.let { app.packageName to it }
                                                                     }
@@ -937,7 +947,11 @@ fun HumeApp(
                             lastCategory?.let { cat ->
                                 CategoryScreen(
                                     category = cat,
-                                    apps = allApps.filter { cat in it.categories },
+                                    apps = if (cat == RECENTLY_ADDED_CATEGORY) {
+                                        recentlyAddedApps(allApps)
+                                    } else {
+                                        allApps.filter { cat in it.categories }
+                                    },
                                     installed = installed,
                                     cachedApkNames = cachedApkNames,
                                     listState = categoryListState,
@@ -1046,10 +1060,12 @@ fun HumeApp(
                                         globalIncludePrereleases = includePrereleases,
                                         appIncludePrereleases = app.packageName in prereleaseApps,
                                         apkFilterRegex = apkFilters[app.packageName].orEmpty(),
+                                        releaseTitleRegex = releaseTitleFilters[app.packageName].orEmpty(),
                                         pinnedVersion = pinnedVersions[app.packageName],
                                         pinnedCert = pinnedCerts[app.packageName].orEmpty(),
                                         onAppIncludePrereleases = { savePrereleaseApp(app.packageName, it) },
                                         onApkFilterRegex = { saveApkFilter(app.packageName, it) },
+                                        onReleaseTitleRegex = { saveReleaseTitleFilter(app.packageName, it) },
                                         onPinnedVersion = { savePinnedVersion(app.packageName, it) },
                                         onPinnedCert = { savePinnedCert(app.packageName, it) },
                                         task = task,

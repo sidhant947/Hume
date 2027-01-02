@@ -19,6 +19,7 @@ data class HumeBackupData(
     val ignoredUpdates: Map<String, String>,
     val pinnedVersions: Map<String, String>,
     val apkFilters: Map<String, String>,
+    val releaseTitleFilters: Map<String, String> = emptyMap(),
     val prereleaseApps: Set<String>,
     val pinnedCerts: Map<String, String>,
 )
@@ -160,6 +161,12 @@ object HumePrefs {
     fun saveApkFilters(prefs: SharedPreferences, map: Map<String, String>) =
         saveStringMap(prefs, "apk_filters", map)
 
+    fun loadReleaseTitleFilters(prefs: SharedPreferences): Map<String, String> =
+        loadStringMap(prefs, "release_title_filters")
+
+    fun saveReleaseTitleFilters(prefs: SharedPreferences, map: Map<String, String>) =
+        saveStringMap(prefs, "release_title_filters", map)
+
     fun loadPinnedCerts(prefs: SharedPreferences): Map<String, String> =
         loadStringMap(prefs, "pinned_certs")
 
@@ -188,6 +195,7 @@ object HumePrefs {
         ignoredUpdates = loadIgnoredUpdates(prefs),
         pinnedVersions = loadPinnedVersions(prefs),
         apkFilters = loadApkFilters(prefs),
+        releaseTitleFilters = loadReleaseTitleFilters(prefs),
         prereleaseApps = loadPrereleaseApps(prefs),
         pinnedCerts = loadPinnedCerts(prefs),
     )
@@ -210,6 +218,7 @@ object HumePrefs {
             put("ignoredUpdates", JSONObject(data.ignoredUpdates))
             put("pinnedVersions", JSONObject(data.pinnedVersions))
             put("apkFilters", JSONObject(data.apkFilters))
+            put("releaseTitleFilters", JSONObject(data.releaseTitleFilters))
             put("prereleaseApps", JSONArray(data.prereleaseApps.toList()))
             put("pinnedCerts", JSONObject(data.pinnedCerts))
         }.toString(2)
@@ -250,6 +259,7 @@ object HumePrefs {
         val ignoredUpdates = readMap("ignoredUpdates", loadIgnoredUpdates(prefs))
         val pinnedVersions = readMap("pinnedVersions", loadPinnedVersions(prefs))
         val apkFilters = readMap("apkFilters", loadApkFilters(prefs))
+        val releaseTitleFilters = readMap("releaseTitleFilters", loadReleaseTitleFilters(prefs))
         val prereleaseApps = readStringSet("prereleaseApps", loadPrereleaseApps(prefs))
         val pinnedCerts = readMap("pinnedCerts", loadPinnedCerts(prefs))
             .mapValues { (_, v) -> ApkInspector.normalizeCertHash(v) }
@@ -272,6 +282,7 @@ object HumePrefs {
         saveIgnoredUpdates(prefs, ignoredUpdates)
         savePinnedVersions(prefs, pinnedVersions)
         saveApkFilters(prefs, apkFilters)
+        saveReleaseTitleFilters(prefs, releaseTitleFilters)
         savePinnedCerts(prefs, pinnedCerts)
 
         HumeBackupData(
@@ -289,6 +300,7 @@ object HumePrefs {
             ignoredUpdates = ignoredUpdates,
             pinnedVersions = pinnedVersions,
             apkFilters = apkFilters,
+            releaseTitleFilters = releaseTitleFilters,
             prereleaseApps = prereleaseApps,
             pinnedCerts = pinnedCerts,
         )

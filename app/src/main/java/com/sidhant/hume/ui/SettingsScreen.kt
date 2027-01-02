@@ -345,10 +345,11 @@ internal fun SettingsScreen(
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Auto-update silently", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                if (installMethod == "standard") {
-                                    "Requires Shizuku or Root in Installer"
-                                } else {
-                                    "Install updates in background when ready"
+                                when {
+                                    installMethod != "standard" -> "Install updates in background when ready"
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                                        "Silently updates apps installed by Hume on Android 12+"
+                                    else -> "Requires Android 12+, Shizuku, or Root"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -356,7 +357,7 @@ internal fun SettingsScreen(
                         }
                         Switch(
                             checked = bgAutoUpdate,
-                            enabled = installMethod != "standard",
+                            enabled = installMethod != "standard" || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                             onCheckedChange = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onBgAutoUpdate(it)
